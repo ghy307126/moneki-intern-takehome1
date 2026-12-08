@@ -70,7 +70,11 @@ class DataTools:
         return json.loads(row[0]) if row else {}
 
     def valid_sales_rows(self) -> int:
-        return int(self.conn.execute("SELECT COUNT(*) FROM sales_clean").fetchone()[0])
+        # 契约 §1 与 KB-001 §4：只数销售行 + 退款行，amount = 0 的行不算。
+        row = self.conn.execute(
+            "SELECT COUNT(*) FROM sales_clean WHERE amount_cents <> 0"
+        ).fetchone()
+        return int(row[0])
 
     def stores(self) -> list[dict]:
         return [dict(r) for r in self.conn.execute("SELECT * FROM stores ORDER BY store_id")]
@@ -96,8 +100,10 @@ class DataTools:
             """
             SELECT COALESCE(SUM(amount_cents), 0),
                    COALESCE(SUM(CASE WHEN amount_cents < 0 THEN amount_cents ELSE 0 END), 0),
-                   COUNT(DISTINCT CASE WHEN is_refund = 0 THEN order_id END),
-                   COALESCE(SUM(CASE WHEN is_refund = 0 THEN qty ELSE -qty END), 0)
+                   COUNT(DISTINCT CASE WHEN amount_cents > 0 THEN order_id END),
+                   COALESCE(SUM(CASE WHEN amount_cents > 0 THEN qty
+                                     WHEN amount_cents < 0 THEN -qty
+                                     ELSE 0 END), 0)
             FROM sales_clean WHERE %s
             """
             % where,
@@ -124,7 +130,7 @@ class DataTools:
             """
             SELECT date,
                    COALESCE(SUM(amount_cents), 0),
-                   COUNT(DISTINCT CASE WHEN is_refund=0 THEN order_id END)
+                   COUNT(DISTINCT CASE WHEN amount_cents > 0 THEN order_id END)
             FROM sales_clean WHERE %s GROUP BY date
             """
             % where,

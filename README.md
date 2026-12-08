@@ -158,7 +158,7 @@ python3 eval/run_eval.py --base-url http://localhost:8000 --questions eval/publi
 
 # 提交版本的运行说明
 
-代码在 `starter/`，只使用 Python 3.12 标准库 + `fastapi` / `uvicorn` / `httpx` / `pytest`。
+代码在 `starter/`，只使用 Python 3.12 标准库 + `fastapi` / `uvicorn` / `httpx` / `pytest`（以及 FastAPI 依赖的 `pydantic`）。
 
 ## Linux / macOS
 
@@ -231,6 +231,7 @@ python -m pytest tests -q
 
 - 数据口径一律按知识库 `KB-001`（v3）执行；旧版 `KB-002` 只用于对照，不参与计算。
 - 金额按实收计算，不用 `products.unit_price` 反推；退款行按退款行自己的日期归属。
+- 销售行严格按 `amount > 0`、退款行按 `amount < 0` 定义；`amount = 0` 的行按 KB-001 清洗规则保留，但不计入销售行、退款行、订单数和销量。
 - 检索只做 BM25 + 别名归一 + 轻量字段加权（标题、连续短语、金额证据），不引入大模型；中文采用二元组切词，英文数字按词切。
 - 交接文档声称的“95% 命中率”没有作为依据，所有结论以公开评测和按 KB-001 独立复算的结果为准。
 
