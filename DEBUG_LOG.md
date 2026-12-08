@@ -93,6 +93,17 @@
 
 ---
 
+## 附加检查：元数据过滤后凑不满 `top_k`
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 提交后自查四接口时，`POST /api/retrieve` 用 `top_k=500` 只返回 167 条，而索引共有 186 个片段。契约允许少给的条件只有“索引片段总数不足 top_k”，这里总数 186 < 500 虽然成立，但同一问题在 `top_k=180`（小于 186）时也会少给，属于实现漏洞。 |
+| 假设 | 不是打分或排序问题，而是补足逻辑只在“未被元数据过滤”的片段里找；已废止版本、未来版本被 `_eligible` 排除后，可用池比索引总数小。 |
+| 验证 | 构造“旧版被新版取代”的两篇文档，索引共 6 块、过滤后可用的只有 3 块，请求 `top_k=6` 时修复前只返回 3 条；把被过滤的片段也作为最后兜底后返回 6 条。 |
+| 根因 | `starter/kbqa/retriever.py` 补足 `top_k` 时只遍历 `allowed` 集合，没有覆盖被元数据过滤掉的片段。 |
+| 修复 | commit `fa73e6f`：补足阶段先用在场的片段，仍不够时再按原顺序用被过滤的片段垫底，保证索引总数足够时恰好返回 `top_k` 条。 |
+| 回归测试 | `tests/test_retrieval_regression.py::test_retrieve_still_returns_top_k_when_metadata_filter_excludes_docs`。修复前返回 3 条，期望 6 条。 |
+
 ## 附注：测试夹具会污染后续用例（不是产品 bug）
 
 新增检索回归测试时，`test_retrieve_ranks_the_right_document` 一度只返回 1 条假结果。排查发现 `tests/conftest.py` 的 `client` fixture 直接把 `Retriever.search` 替换成假函数且不恢复，session 结束后仍生效，导致真实检索用例拿到 `KB-013` 的固定结果。把 fixture 改成函数级并在 `finally` 中恢复原方法后，28 个用例全部通过。这条只影响测试隔离，不影响服务。
