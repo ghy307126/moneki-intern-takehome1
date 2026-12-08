@@ -88,7 +88,7 @@
 | 假设 | 先以为 `make rebuild` 会强制重建。读 `rebuild.py` 后确认它没有传 `rebuild=True`；再读 `load_index` 的命中条件，确认即使强制重建，旧缓存键也不会因文档变化而失效，下一次启动仍可能读回旧索引。 |
 | 验证 | 回归用例先建缓存，再修改一篇文档，调用 `load_index(rebuild=False)`：原实现仍返回旧内容；把文件路径与内容加入缓存键后，键值变化并触发重建。 |
 | 根因 | `starter/kbqa/index.py` 第 23–27 行 `content_key` 只拼版本号；`starter/kbqa/rebuild.py` 第 22 行没有强制重建；`.cache/index.json` 还被提交进仓库。 |
-| 修复 | commit `b6fa237`：`content_key` 哈希知识库文件相对路径与字节内容；`rebuild` 传 `rebuild=True`；停止跟踪 `.cache/index.json` 并加入 `.gitignore`。 |
+| 修复 | commit `b6fa237`：`content_key` 哈希知识库文件相对路径与字节内容，`rebuild` 传 `rebuild=True`；commit `c5c05fb` 停止跟踪旧的 `.cache/index.json`；commit `a65943e` 把 `.cache/` 加入 `.gitignore`。 |
 | 回归测试 | `tests/test_retrieval_regression.py::test_content_key_changes_when_knowledge_base_changes`、`test_cached_index_is_invalidated_by_content_change`。修复前：两个用例分别因键值相同、读回旧内容而失败。 |
 
 ---
