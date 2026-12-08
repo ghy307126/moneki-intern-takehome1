@@ -301,6 +301,13 @@ class Retriever:
                 if position in taken or position in scored:
                     continue
                 unscored.setdefault(self.index.chunks[position].doc_id, []).append(position)
+            # 元数据过滤（已废止版本等）可能让可用的片段比 top_k 少，
+            # 但契约 §4 只允许在“索引片段总数不足”时少给。这里把被过滤的片段
+            # 按原顺序垫在最后，保证索引总数够时仍然恰好返回 top_k 条。
+            for position in range(len(self.index.chunks)):
+                if position in taken or position in scored or position in allowed:
+                    continue
+                unscored.setdefault(self.index.chunks[position].doc_id, []).append(position)
             while any(unscored.values()):
                 for positions in unscored.values():
                     if positions:

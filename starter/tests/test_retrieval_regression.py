@@ -126,3 +126,30 @@ def test_health_counts_indexed_documents_only(tmp_path, monkeypatch):
 
     assert body["kb_docs"] == 3
     assert body["valid_sales_rows"] == 4
+
+
+def test_retrieve_still_returns_top_k_when_metadata_filter_excludes_docs(tmp_path):
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-200_旧版.md").write_text(
+        "---\ndoc_id: KB-200\ntitle: 退款政策 v1\nstatus: 已废止\n"
+        "effective_from: 2025-01-01\nsuperseded_by: KB-201\n---\n\n"
+        "# 退款政策 v1\n\n## 一、受理\n\n旧版写的是 7 天。\n\n## 二、审批\n\n旧版不需要审批。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-201_新版.md").write_text(
+        "---\ndoc_id: KB-201\ntitle: 退款政策 v2\nstatus: 现行\n"
+        "effective_from: 2026-06-01\n---\n\n"
+        "# 退款政策 v2\n\n## 一、受理\n\n新版外卖 24 小时。\n\n## 二、审批\n\n超过 200 元需店长审批。\n",
+        encoding="utf-8",
+    )
+    index = build_index(kb)
+    total = len(index.chunks)
+    assert total >= 4
+
+    result = Retriever(index, date(2026, 9, 1)).search("退款", top_k=total)
+
+    # 旧版被生效时间过滤掉，但索引片段总数足够时仍要凑满 top_k。
+    assert len(result.hits) == total
+    assert any(hit.doc_id == "KB-201" for hit in result.hits)
+
