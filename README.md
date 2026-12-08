@@ -153,3 +153,84 @@ python3 eval/run_eval.py --base-url http://localhost:8000 --questions eval/publi
 ## 最后
 
 不要默认任何人说的都是对的，包括前同事的交接文档。
+
+---
+
+# 提交版本的运行说明
+
+代码在 `starter/`，只使用 Python 3.12 标准库 + `fastapi` / `uvicorn` / `httpx` / `pytest`。
+
+## Linux / macOS
+
+```bash
+cd starter
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+make rebuild        # 等价于 .venv/bin/python -m kbqa.rebuild
+make run            # http://localhost:8000
+```
+
+另开一个终端跑评测：
+
+```bash
+python3 eval/run_eval.py --base-url http://localhost:8000 --questions eval/public_questions.jsonl
+```
+
+## Windows PowerShell
+
+```powershell
+cd starter
+py -3.12 -m venv .venv
+.\.venv\Scripts\pip install -r requirements.txt
+.\.venv\Scripts\python -m kbqa.rebuild
+.\.venv\Scripts\python -m uvicorn kbqa.server:app --host 127.0.0.1 --port 8000
+```
+
+另开一个终端：
+
+```powershell
+python eval/run_eval.py --base-url http://127.0.0.1:8000 --questions eval/public_questions.jsonl
+```
+
+## 重建命令
+
+评审替换 `data/` 与 `knowledge_base/` 之后，执行：
+
+```bash
+cd starter
+make rebuild
+```
+
+或直接：
+
+```bash
+python -m kbqa.rebuild
+```
+
+也可以显式指定目录：
+
+```bash
+make rebuild DATA_DIR=/path/to/data KB_DIR=/path/to/knowledge_base
+```
+
+`rebuild` 会从 `data/pos.db` 重新生成 `var/clean.db`，并从 `knowledge_base/` 重新切块、建 BM25 索引。索引缓存键包含知识库文件内容，文档变化会自动触发重建；`.cache/` 与 `var/` 都是构建产物，不提交仓库。
+
+## 测试
+
+```bash
+cd starter
+python -m pytest tests -q
+```
+
+回归测试位于：
+
+- `starter/tests/test_metrics_regression.py`：清洗口径与指标定义；
+- `starter/tests/test_retrieval_regression.py`：文档格式、切块、中文分词、索引缓存、健康检查。
+
+## 本轮的假设与取舍
+
+- 数据口径一律按知识库 `KB-001`（v3）执行；旧版 `KB-002` 只用于对照，不参与计算。
+- 金额按实收计算，不用 `products.unit_price` 反推；退款行按退款行自己的日期归属。
+- 检索只做 BM25 + 别名归一，不引入大模型；中文采用二元组切词，英文数字按词切。
+- 交接文档声称的“95% 命中率”没有作为依据，所有结论以公开评测和按 KB-001 独立复算的结果为准。
+

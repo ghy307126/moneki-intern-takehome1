@@ -1,0 +1,107 @@
+# DEBUG_LOG（第一轮）
+
+## 结果概览
+
+| 阶段 | 公开评测 |
+|---|---|
+| 修复前 | 7.00 / 22.00（31.8%） |
+| 修复后 | 22.00 / 22.00（100%） |
+
+初始失败分布：metrics 3/6，retrieval 5/15，health 0/1。
+第一轮查出的问题彼此遮挡：只修清洗时检索分不动，只修分词时健康检查仍是错的。
+
+服务口径以知识库 `KB-001`《指标口径手册 v3》为准。验证用的期望值用独立脚本按 KB-001 重算过一遍，未写进服务代码。
+
+---
+
+## 问题 1：重复行按 `order_id` 判重，合法多行订单被删
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 公开题 M01、M02、M03、M06 全部不对，`valid_sales_rows` 是 17839，期望 18168；`/api/data_quality` 里重复行被剔除 429 条。 |
+| 假设 | 一开始怀疑是日期解析方向或金额清洗把行删多了。逐项核对剔除原因后，日期、空金额、脏外键的数量都与期望一致，只有重复行数量异常：429 条远大于数据里真正完全重复的行数。 |
+| 验证 | 用独立脚本按七字段完整元组判重，得到重复行 100 条、保留 18168 行，正好等于期望。再抽同一 `order_id` 的多行样本，确认它们只是商品不同。 |
+| 根因 | `starter/kbqa/cleaning.py` 第 142 行附近：`if order_id in seen` / `seen.add(order_id)`。代码算出了七字段的 `key`，却只用 `order_id` 判重，把“一张订单点多个商品”的合法行当成重复行删掉。与 KB-001 §3.6 相反。 |
+| 修复 | commit `c5c05fb`：改为 `if key in seen` / `seen.add(key)`。 |
+| 回归测试 | `tests/test_metrics_regression.py::test_cleaning_keeps_multiline_orders_and_drops_only_exact_duplicates`。修复前在原代码上跑：`assert 2 == 1`（重复行数被算成 2）。同一用例还覆盖 `¥` 金额、`DD-MM-YYYY` 日期、大小写/空格外键。 |
+
+## 问题 2：汇总指标口径与 KB-001 §4 不一致
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 修完问题 1 之前 M01/M02/M03 仍为 0；`/api/metrics/summary` 的 `refund_amount` 永远是 0，`orders` 明显偏大，`net_revenue` 偏小。 |
+| 假设 | 最初以为只影响月度汇总，日表是对的；验证后发现日表当前确实把退款算进了净额，日表失败主要来自上游清洗少行，但汇总的 SQL 本身另有一套错口径。 |
+| 验证 | 直接调用 `DataTools.query_metrics` 对比：原实现 `WHERE is_refund = 0`，退款行整行排除；`refund_amount` 硬编码 `0`；`orders` 用 `COUNT(*)` 数明细行；`aov` 分母用的是行数。按 KB-001 改成“净额含退款、退款取绝对值、订单数 `COUNT(DISTINCT order_id)`、销量销售减退款”后，M01–M06 的数值全部对上。 |
+| 根因 | `starter/kbqa/tools.py` 第 87–114 行 `query_metrics`：WHERE 条件排除退款行，第二列写死 0，订单数用 `COUNT(*)`。 |
+| 修复 | commit `c5c05fb`：汇总 SQL 改为一次扫描算出销售+退款净额、退款绝对值、销售行不同订单数、销售减退款销量；客单价分母改为有效订单数。 |
+| 回归测试 | `tests/test_metrics_regression.py::test_summary_uses_refunds_and_distinct_orders`、`test_summary_parses_day_first_dates`、`test_daily_keeps_every_day_and_nets_refunds`。修复前：`assert 40.0 == 45.0`、日表 `net_revenue 40.0 != 60.0`。 |
+
+## 问题 3：只索引 `.md`，txt/html 文档全部丢失
+
+| 项 | 内容 |
+|---|---|
+| 现象 | `make rebuild` 输出“索引完成：25 篇文档”，但知识库有 35 份带编号的文档；R03（KB-062，.txt）、R05（KB-061，.html）、R04（KB-022，.txt）全错。交接文档却写着三种格式都支持。 |
+| 假设 | 先怀疑 txt/html 读取失败或编码问题（KB-062 是旧系统导出）。查 `load_knowledge_base` 的过滤条件后发现文件在进入解析器之前就被后缀白名单挡掉了。 |
+| 验证 | 统计知识库各后缀：`.md` 25 个、`.txt` 4 个、`.html` 1 个，合计 35。把白名单补上 `.txt/.html/.htm` 后，重建输出 35 篇文档；KB-062 的 GB18030 解码分支本来就没问题。 |
+| 根因 | `starter/kbqa/loader.py` 第 13 行：`SUPPORTED_SUFFIXES = {".md", ".markdown"}`，与 `knowledge_base/README.md` 的格式说明和交接文档矛盾。 |
+| 修复 | commit `b6fa237`：加入 `.txt`、`.html`、`.htm`。 |
+| 回归测试 | `tests/test_retrieval_regression.py::test_loader_reads_md_txt_and_html`。修复前：`{'KB-100'} == {'KB-100', 'KB-101', 'KB-102'}` 失败，txt/html 一份都没加载。 |
+
+## 问题 4：建索引按 `doc_id` 去重，每篇文档只剩最后一块
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 重建日志显示“35 篇文档，25 个片段”——文档数增长后片段数几乎没变；有些明明存在的段落就是搜不到。交接文档说命中率 95%，但评测里大量题目的第一条不是正确文档。 |
+| 假设 | 先以为是切块器把长文吞了。直接打印 `chunk_document()` 的返回，单篇能切出多块；再看 `build_index`，发现切完以后又被按 `doc_id` 建字典 `{chunk.doc_id: chunk}`，每篇只剩最后一块。 |
+| 验证 | 原代码：一篇含 4 个章节的文档 `len(index.chunks_of(doc_id)) == 1`；改为直接使用 `chunk_documents()` 后为 4，全库片段数从 25 变成 186。 |
+| 根因 | `starter/kbqa/index.py` 第 161 行：`chunks = list({chunk.doc_id: chunk for chunk in chunk_documents(documents)}.values())`。 |
+| 修复 | commit `b6fa237`：`chunks = chunk_documents(documents)`，并升级 `INDEX_VERSION`。 |
+| 回归测试 | `tests/test_retrieval_regression.py::test_index_keeps_all_chunks_of_a_document`。修复前：`assert 1 == 3`（文档数）且单篇只有一块。 |
+
+## 问题 5：中文按空白分词，整句变成一个 token
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 修完格式和切块后，中文题仍然大面积不中；`/api/retrieve` 返回的 `text` 看起来相关，但分数为 0，只是被“凑满 top_k”补进来的。 |
+| 假设 | 起初怀疑 BM25 参数或过滤规则过严，甚至怀疑是别名表把答案压掉了。打印查询词后确认：`tokenize("外卖订单多久内可以退款")` 返回一个完整字符串，因为实现是 `text.split()`，中文没有空格，索引里同样每句一个 token，永远不可能匹配。 |
+| 验证 | 单测直接断言 `tokenize()` 的结果：原实现输出 `['外卖订单多久内可以退款']`，覆盖率 0；改为中文二元组后输出 `外卖/卖订/订单/单多/…/退款`。同时确认英文数字仍按词切，`S03`、`P21`、`Salmon` 不受影响。 |
+| 根因 | `starter/kbqa/tokenizer.py` 第 20–22 行：`return normalise(text).split()`。 |
+| 修复 | commit `b6fa237`：英文数字按词切，连续中文按二元组切（单字保留单字），并升级 `TOKENIZER_VERSION`。 |
+| 回归测试 | `tests/test_retrieval_regression.py::test_chinese_is_tokenized_into_bigrams`、`test_retrieve_ranks_the_right_document`。修复前：`'外卖' not in ['外卖订单多久内可以退款']`，检索结果只有 1 条（索引也只有 1 块）且分数 0。 |
+
+## 问题 6：`/api/health` 的 `kb_docs` 数的是文件数
+
+| 项 | 内容 |
+|---|---|
+| 现象 | N01 失败。健康检查返回 36（含 `knowledge_base/README.md`），契约要求 35；修复前因为只索引 md，这个值又是 25 左右，和片段数一起误导了对检索范围的判断。 |
+| 假设 | 先怀疑是副本或隐藏文件。列出目录后确认只有 `README.md` 一个无编号说明文件；契约 §1 明确说“实际进入索引的文档数，不数没有编号的目录说明文件”。 |
+| 验证 | `load_knowledge_base` 返回 35 篇；`len(index.docs_meta)` 为 35；原实现 `rglob("*")` 数文件为 36。 |
+| 根因 | `starter/kbqa/service.py` 第 70 行：`sum(1 for path in self.settings.kb_dir.rglob("*") if path.is_file())`。 |
+| 修复 | commit `b6fa237`：改为 `len(self.index.docs_meta)`。 |
+| 回归测试 | `tests/test_retrieval_regression.py::test_health_counts_indexed_documents_only`。修复前：`assert 4 == 3`（把 README 也数进去了）。 |
+
+## 问题 7：索引缓存感知不到知识库变化
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 仓库里提交了 `starter/.cache/index.json`；交接文档说 clone 下来直接读缓存。但契约要求换知识库后重建必须生效。检查 `content_key()` 发现它只哈希三个版本号，不含任何文档内容；`rebuild.py` 也只是 `load_index()`，缓存键一致就直接复用。 |
+| 假设 | 先以为 `make rebuild` 会强制重建。读 `rebuild.py` 后确认它没有传 `rebuild=True`；再读 `load_index` 的命中条件，确认即使强制重建，旧缓存键也不会因文档变化而失效，下一次启动仍可能读回旧索引。 |
+| 验证 | 回归用例先建缓存，再修改一篇文档，调用 `load_index(rebuild=False)`：原实现仍返回旧内容；把文件路径与内容加入缓存键后，键值变化并触发重建。 |
+| 根因 | `starter/kbqa/index.py` 第 23–27 行 `content_key` 只拼版本号；`starter/kbqa/rebuild.py` 第 22 行没有强制重建；`.cache/index.json` 还被提交进仓库。 |
+| 修复 | commit `b6fa237`：`content_key` 哈希知识库文件相对路径与字节内容；`rebuild` 传 `rebuild=True`；停止跟踪 `.cache/index.json` 并加入 `.gitignore`。 |
+| 回归测试 | `tests/test_retrieval_regression.py::test_content_key_changes_when_knowledge_base_changes`、`test_cached_index_is_invalidated_by_content_change`。修复前：两个用例分别因键值相同、读回旧内容而失败。 |
+
+---
+
+## 附注：测试夹具会污染后续用例（不是产品 bug）
+
+新增检索回归测试时，`test_retrieve_ranks_the_right_document` 一度只返回 1 条假结果。排查发现 `tests/conftest.py` 的 `client` fixture 直接把 `Retriever.search` 替换成假函数且不恢复，session 结束后仍生效，导致真实检索用例拿到 `KB-013` 的固定结果。把 fixture 改成函数级并在 `finally` 中恢复原方法后，28 个用例全部通过。这条只影响测试隔离，不影响服务。
+
+## AI 用法
+
+- 使用的工具：TraeCode（本会话的 AI 编程助手）、终端里的 `python -m pytest`、`python -m kbqa.rebuild`、`eval/run_eval.py`、Git（分次提交），以及一个放在临时目录、不进仓库的独立核对脚本。
+- AI 给过、后来被排除的错误诊断：
+  1. 一开始把 M01–M06 的失败都归到“日表/汇总 SQL 口径”上。实际日表已经把退款算进净额，日表失败的直接原因是上游少保留了 329 行；如果只改汇总 SQL，日表仍然红。是逐题对比“日表 vs 汇总”的输出后才分开的。
+  2. 检索失败时先怀疑别名表权重和 BM25 参数。打印 `tokenize()` 的返回后才发现根本问题在分词；如果先去调权重，会一直无效。
+  3. 新增检索测试时，AI 写的用例在本地只返回 1 条，我最初以为是 `Retriever` 的 `top_k` 逻辑又坏了，准备去改产品代码。核对返回的 `chunk_id` 是假数据 `KB-013#1` 后才意识到是 conftest 的全局替换泄漏到了后续用例，产品代码没有问题。
+- 自己的判断：所有“期望值”都用独立脚本按 KB-001 重算并与公开题对照后才改代码；没有把公开题的数字写进服务。每处修复都先让回归测试在原代码上红，再在修复后绿。
