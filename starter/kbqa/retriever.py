@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Optional
 
-from .entities import wants_historical
+from .entities import focus_kinds, wants_historical
 from .index import BM25Index, load_index
 from .sanitize import sanitize
-from .tokenizer import content_tokens, tokenize
+from .tokenizer import content_tokens, normalise, tokenize
 
 ALIAS_WEIGHT = 0.6
 #: 单字（“月”“日”“店”）在二元组的世界里基本是噪声，降权但不丢弃。
@@ -27,6 +28,15 @@ DOC_PRIOR = 0.35
 ALIAS_DOC_PENALTY = 0.5
 #: 周报、纪要里的数字是人工估的，问数字的时候给它们降点权。
 ESTIMATE_DOC_PENALTY = 0.7
+#: 标题是一个短字段：命中的查询词按 IDF 直接加分，避免被长正文里的噪声词淹没。
+TITLE_FIELD_WEIGHT = 1.0
+#: 连续 4 字的查询片段原样出现在正文里，比零散的二元组更像答案。
+PHRASE_SIZE = 4
+PHRASE_FIELD_WEIGHT = 0.2
+#: 问“多少钱/赔了多少”时，真正写着金额的文档才是答案。
+MONEY_EVIDENCE_BOOST = 2.5
+_MONEY_RE = re.compile(r"(?:[¥￥]\s*\d|CNY\s*[\d,]+|RMB\s*[\d,]+|\d[\d,]*\s*元)", re.I)
+_CJK_RUN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]+")
 #: top-k 里一篇文档最多占一格：多留几篇不同的文档，比同一篇留两段有用；
 #: 回答需要更多段落时另外按 doc_id 取。
 MAX_CHUNKS_PER_DOC = 1
@@ -100,6 +110,13 @@ class Retriever:
                 self._effective_to[doc_id] = index.docs_meta[successor].get("effective_from")
                 self._in_chain.add(doc_id)
                 self._in_chain.add(successor)
+        self._title_tokens = {
+            doc_id: set(tokenize(meta.get("title") or ""))
+            for doc_id, meta in index.docs_meta.items()
+        }
+        self._money_docs = {
+            chunk.doc_id for chunk in index.chunks if _MONEY_RE.search(chunk.text)
+        }
 
     # -- 元数据过滤 -------------------------------------------------------------
 
@@ -160,6 +177,22 @@ class Retriever:
             weights[token] = weights.get(token, 0.0) + weight
         return weights
 
+    def _phrase_windows(self, query: str) -> dict[str, float]:
+        """查询里连续 4 字的片段，权重按组成它的二元组 IDF 之和算。"""
+        windows: dict[str, float] = {}
+        for run in _CJK_RUN.findall(normalise(query)):
+            for index in range(len(run) - PHRASE_SIZE + 1):
+                window = run[index : index + PHRASE_SIZE]
+                if window not in windows:
+                    windows[window] = sum(
+                        self.index.idf(window[pos : pos + 2]) for pos in range(len(window) - 1)
+                    )
+        return windows
+
+    def _phrase_bonus(self, windows: dict[str, float], text: str) -> float:
+        normalized = normalise(text)
+        return sum(weight for window, weight in windows.items() if window in normalized)
+
     def _concept_scores(
         self, query: str, allowed: set[int]
     ) -> tuple[dict[int, float], list[str]]:
@@ -192,8 +225,6 @@ class Retriever:
         return 1.6 if meta.get("superseded_by") else 0.8
 
     def _store_concepts(self, query: str) -> list[str]:
-        import re
-
         found = []
         for code in re.findall(r"\bs\d{2}\b", query.lower()):
             canonical = self.index.aliases.by_store_code(code)
@@ -261,18 +292,25 @@ class Retriever:
         for position, score in scores.items():
             doc_id = self.index.chunks[position].doc_id
             best_of_doc[doc_id] = max(best_of_doc.get(doc_id, 0.0), score)
+        query_tokens = set(tokenize(query))
+        phrase_windows = self._phrase_windows(query)
+        money_question = "money" in focus_kinds(query)
         adjusted: list[tuple[float, int]] = []
         for position, score in scores.items():
             doc_id = self.index.chunks[position].doc_id
             total = score + DOC_PRIOR * best_of_doc.get(doc_id, 0.0)
-            adjusted.append(
-                (
-                    total
-                    * self._multiplier(doc_id, as_of, store_id, year, window, numeric)
-                    * self._history_factor(doc_id, historical),
-                    position,
-                ),
-            )
+            total *= self._multiplier(doc_id, as_of, store_id, year, window, numeric)
+            total *= self._history_factor(doc_id, historical)
+            title_hits = self._title_tokens.get(doc_id, set()) & query_tokens
+            if title_hits:
+                total += TITLE_FIELD_WEIGHT * sum(self.index.idf(token) for token in title_hits)
+            if phrase_windows:
+                total += PHRASE_FIELD_WEIGHT * self._phrase_bonus(
+                    phrase_windows, self.index.chunks[position].text
+                )
+            if money_question and doc_id in self._money_docs:
+                total *= MONEY_EVIDENCE_BOOST
+            adjusted.append((total, position))
         adjusted.sort(key=lambda item: (-item[0], item[1]))
 
         hits: list[Hit] = []

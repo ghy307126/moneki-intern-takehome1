@@ -153,3 +153,69 @@ def test_retrieve_still_returns_top_k_when_metadata_filter_excludes_docs(tmp_pat
     assert len(result.hits) == total
     assert any(hit.doc_id == "KB-201" for hit in result.hits)
 
+
+def test_legacy_oa_export_uses_title_line(tmp_path):
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-300_旧OA导出.txt").write_text(
+        "==========================================================\n"
+        "  合味餐饮管理（上海）有限公司   OA 公文系统   导出文件\n"
+        "  导出时间：2026-08-12 09:41:07\n"
+        "==========================================================\n\n"
+        "标题：关于 Super Souper 门店营业时间调整的通知\n\n"
+        "正文：\n\n　　自 2026 年 8 月 15 日起，周五延长营业至 23:00。\n",
+        encoding="utf-8",
+    )
+
+    documents, _ = load_knowledge_base(kb)
+
+    assert documents[0].title == "关于 Super Souper 门店营业时间调整的通知"
+
+
+def test_money_question_prefers_document_with_amount(tmp_path):
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-310_停售通知.md").write_text(
+        "---\ndoc_id: KB-310\ntitle: 三文鱼poke 临时停售通知\n---\n\n"
+        "# 三文鱼poke 临时停售通知\n\n"
+        "三文鱼断供，供应商赔付流程正在处理。三文鱼断供，供应商赔付流程正在处理。"
+        "三文鱼断供，供应商赔付流程正在处理。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-311_供应商邮件.md").write_text(
+        "---\ndoc_id: KB-311\ntitle: 供应商邮件 Salmon 事件\n---\n\n"
+        "# 供应商邮件 Salmon 事件\n\n"
+        "供应商就本次三文鱼断供赔付 ¥8,600，已开具 credit note。\n",
+        encoding="utf-8",
+    )
+    index = build_index(kb)
+
+    result = Retriever(index, date(2026, 9, 1)).search("三文鱼断供供应商赔了多少钱", top_k=2)
+
+    assert result.hits[0].doc_id == "KB-311"
+
+
+def test_precise_phrase_and_title_outrank_long_decoy(tmp_path):
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-320_门店日常问答.md").write_text(
+        "---\ndoc_id: KB-320\ntitle: 门店日常问答\n---\n\n"
+        "# 门店日常问答\n\n"
+        "外卖平台上的订单退款申请需要审批，可以处理，具体多久以门店为准。"
+        "外卖平台上的订单退款申请需要审批，可以处理，具体多久以门店为准。"
+        "外卖平台上的订单退款申请需要审批，可以处理，具体多久以门店为准。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-321_退款政策.md").write_text(
+        "---\ndoc_id: KB-321\ntitle: 退款政策\n---\n\n"
+        "# 退款政策\n\n"
+        "外卖订单在送达后 24 小时内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    index = build_index(kb)
+
+    result = Retriever(index, date(2026, 9, 1)).search("外卖订单多久内可以申请退款", top_k=2)
+
+    assert result.hits[0].doc_id == "KB-321"
+
+

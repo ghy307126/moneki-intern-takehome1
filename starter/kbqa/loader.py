@@ -204,16 +204,19 @@ def _effective_from_body(text: str) -> Optional[date]:
 
 
 def _title_from_body(text: str, fallback: str) -> str:
-    for line in text.splitlines():
-        stripped = line.strip().lstrip("#").strip()
+    lines = [line.strip().lstrip("#").strip() for line in text.splitlines()]
+    # 旧 OA 导出的第一行是系统抬头的分隔线/公司名，真正的标题在“标题：”这一行。
+    for stripped in lines:
+        if stripped.startswith(("标题：", "标题:")):
+            return stripped.split("：", 1)[-1].split(":", 1)[-1].strip()
+    for stripped in lines:
+        if stripped.startswith("Subject:"):
+            return stripped.split(":", 1)[1].strip()
+    for stripped in lines:
         if not stripped or set(stripped) <= set("=-*_ "):
             continue
         if stripped.startswith(("From:", "To:", "Cc:", "Date:")):
             continue
-        if stripped.startswith("Subject:"):
-            return stripped.split(":", 1)[1].strip()
-        if stripped.startswith("标题：") or stripped.startswith("标题:"):
-            return stripped.split("：", 1)[-1].split(":", 1)[-1].strip()
         return stripped[:80]
     return fallback
 
