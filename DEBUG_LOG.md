@@ -104,6 +104,18 @@
 | 修复 | commit `fa73e6f`：补足阶段先用在场的片段，仍不够时再按原顺序用被过滤的片段垫底，保证索引总数足够时恰好返回 `top_k` 条。 |
 | 回归测试 | `tests/test_retrieval_regression.py::test_retrieve_still_returns_top_k_when_metadata_filter_excludes_docs`。修复前返回 3 条，期望 6 条。 |
 
+## 首条命中率优化
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 公开检索题的首条命中率只有 12/15（80%）：R01 正确文档排第 2、R03 排第 2、R04 排第 5。总分仍是 22/22，但回答链路拿到的第一段经常不是答案。 |
+| 假设 | 分别看分数：R01 是长政策段落靠零散二元组堆分，压过了标题和连续短语都更精确的 KB-013；R03 的 KB-062 标题被读成“合味餐饮…OA 公文系统 导出文件”，标题信号完全丢失；R04 的英文邮件只靠别名命中，真正写 `CNY 8,600` 的段落没有中文词，而写着“详见供应商邮件 KB-022”的通知反而分更高。 |
+| 验证 | 用独立脚本复算每个候选文档的 BM25、文档先验、标题重合、4 字片段命中和金额证据，逐项开关后对比排名；确认单一信号只能修好一到两题，三个信号叠加后 15 题全部第一。 |
+| 根因 | `starter/kbqa/retriever.py` 只有 BM25 + 文档级先验，没有字段权重和答案形态信号；`starter/kbqa/loader.py` 的 `_title_from_body` 在遇到“标题：”之前就先返回了第一行，旧 OA 导出的系统抬头被当成标题。 |
+| 修复 | commit `7e75ed5`：标题命中的查询词按 IDF 加分（`TITLE_FIELD_WEIGHT=1.0`）；查询里连续 4 字的片段原样出现时加分（`PHRASE_FIELD_WEIGHT=0.2`）；问金额时，含有明确金额的文档乘 `2.5`；标题提取改为先找“标题：”，再找 `Subject:`，最后才用第一行。`INDEX_VERSION` 升到 `bm25-5`，避免旧缓存复用旧标题。 |
+| 回归测试 | `test_legacy_oa_export_uses_title_line`、`test_money_question_prefers_document_with_amount` 在上一提交 `fa73e6f` 上都是红的；`test_precise_phrase_and_title_outrank_long_decoy` 作为组合信号的守卫。 |
+| 结果 | TOP1 从 12/15 提升到 15/15，TOP3/TOP5 均为 100%；公开评测仍为 22/22。 |
+
 ## 附注：测试夹具会污染后续用例（不是产品 bug）
 
 新增检索回归测试时，`test_retrieve_ranks_the_right_document` 一度只返回 1 条假结果。排查发现 `tests/conftest.py` 的 `client` fixture 直接把 `Retriever.search` 替换成假函数且不恢复，session 结束后仍生效，导致真实检索用例拿到 `KB-013` 的固定结果。把 fixture 改成函数级并在 `finally` 中恢复原方法后，28 个用例全部通过。这条只影响测试隔离，不影响服务。
