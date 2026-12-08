@@ -18,8 +18,8 @@ def main() -> int:
     print("知识库目录：%s" % settings.kb_dir)
     report = build_clean_db(settings.source_db, settings.clean_db)
     print("清洗完成：%s" % json.dumps(report.as_dict(), ensure_ascii=False))
-    # 缓存还有效就不用重算，省几秒。
-    index = load_index(settings.kb_dir, settings.index_path)
+    # 重建命令必须真正重建，不能因为旧缓存还在就跳过知识库的变化。
+    index = load_index(settings.kb_dir, settings.index_path, rebuild=True)
     print("索引完成：%d 篇文档，%d 个片段，缓存键 %s" % (
         len(index.docs_meta), len(index.chunks), index.key[:12]
     ))

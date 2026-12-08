@@ -15,15 +15,35 @@ from .chunker import CHUNKER_VERSION, Chunk, chunk_documents
 from .loader import Document, load_knowledge_base
 from .tokenizer import TOKENIZER_VERSION, tokenize
 
-INDEX_VERSION = "bm25-3"
+INDEX_VERSION = "bm25-4"
 K1 = 1.5
 B = 0.75
 
 
 def content_key(kb_dir: Path) -> str:
-    """缓存键：三个版本号拼起来哈希一下。改了切块或分词，键就变，缓存自动失效。"""
+    """缓存键：版本号 + 知识库每个文件的内容。
+
+    只拼版本号的话，换掉 `knowledge_base/` 之后旧缓存仍然会被判定有效，
+    索引就感知不到文档变化。这里把文件相对路径与字节内容一起哈希。
+    """
     digest = hashlib.sha256()
     digest.update(("%s|%s|%s\n" % (INDEX_VERSION, CHUNKER_VERSION, TOKENIZER_VERSION)).encode())
+    try:
+        paths = sorted(
+            path
+            for path in kb_dir.rglob("*")
+            if path.is_file() and not path.name.startswith(".")
+        )
+    except OSError:
+        paths = []
+    for path in paths:
+        digest.update(path.relative_to(kb_dir).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            digest.update(b"<unreadable>")
+        digest.update(b"\0")
     return digest.hexdigest()
 
 
@@ -158,7 +178,8 @@ class BM25Index:
 
 def build_index(kb_dir: Path) -> BM25Index:
     documents, warnings = load_knowledge_base(kb_dir)
-    chunks = list({chunk.doc_id: chunk for chunk in chunk_documents(documents)}.values())
+    # 一篇文档要切成多个片段；按 doc_id 建字典会把每篇文档削到只剩最后一块。
+    chunks = chunk_documents(documents)
     docs_meta = {document.doc_id: document.meta() for document in documents}
     aliases = build_alias_table(documents)
     texts = {document.doc_id: document.text for document in documents}
