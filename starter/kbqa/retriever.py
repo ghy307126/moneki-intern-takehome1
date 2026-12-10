@@ -282,6 +282,7 @@ class Retriever:
         historical: Optional[bool] = None,
     ) -> SearchResult:
         spec = None
+        as_of_points: list[date] = []
         if as_of is None or historical is None:
             spec = parse_time(query, self.today)
         if as_of is None:
@@ -294,6 +295,17 @@ class Retriever:
                 dated = True
             else:
                 as_of = spec.as_of if dated else self.today
+            if dated and len(spec.windows) > 1:
+                # 一句话问两个历史时点时，两个时点各自有效的版本都要保留。
+                as_of_points = sorted(
+                    {
+                        date.fromisoformat(end)
+                        for _, end in spec.windows
+                        if date.fromisoformat(end) < self.today
+                    }
+                )
+                if as_of_points:
+                    as_of = max(as_of_points)
         else:
             dated = as_of < self.today
         if historical is None:
@@ -303,11 +315,14 @@ class Retriever:
         allowed: set[int] = set()
         filtered: list[dict] = []
         excluded: set[str] = set()
+        points = as_of_points or [as_of]
         for doc_id in self.index.docs_meta:
-            reason = self._eligible(doc_id, as_of, store_id, historical)
-            if reason:
+            reasons = [
+                self._eligible(doc_id, point, store_id, historical) for point in points
+            ]
+            if all(reasons):
                 excluded.add(doc_id)
-                filtered.append({"doc_id": doc_id, "reason": reason})
+                filtered.append({"doc_id": doc_id, "reason": reasons[-1]})
         for position, chunk in enumerate(self.index.chunks):
             if chunk.doc_id not in excluded:
                 allowed.add(position)

@@ -16,6 +16,7 @@ from kbqa.index import build_index, content_key, load_index
 from kbqa.loader import load_knowledge_base
 from kbqa.retriever import Retriever
 from kbqa.service import Service
+from kbqa.timeparse import parse_time
 from kbqa.tokenizer import tokenize
 
 from _pos_fixture import make_pos_db
@@ -276,8 +277,48 @@ def test_explicit_past_month_picks_version_effective_then(tmp_path):
     year_only = retriever.search("2025年的时候外卖订单的退款期限是多久", top_k=5)
     assert year_only.hits[0].doc_id == "KB-500"
 
+    both = retriever.search("2026年5月和7月的退款政策", top_k=5)
+    assert {"KB-500", "KB-501"} <= {hit.doc_id for hit in both.ranked}
+
     now = retriever.search("现在外卖订单多久内可以退款", top_k=5)
     assert now.hits[0].doc_id == "KB-502"
+
+
+def test_additional_date_formats_resolve_as_of():
+    today = date(2026, 9, 1)
+
+    assert parse_time("2026-05 的退款政策", today).as_of == date(2026, 5, 31)
+    assert parse_time("2025年上半年的退款政策", today).as_of == date(2025, 6, 30)
+    assert parse_time("2025年下半年的退款政策", today).as_of == date(2025, 12, 31)
+    assert parse_time("2026年5月初的退款政策", today).as_of == date(2026, 5, 1)
+    assert parse_time("2026年5月中的退款政策", today).as_of == date(2026, 5, 15)
+    assert parse_time("2026年5月底的退款政策", today).as_of == date(2026, 5, 31)
+
+
+def test_superseded_by_wrong_header_id_is_remapped(tmp_path):
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-073_退款政策旧版.md").write_text(
+        "---\ndoc_id: KB-073\ntitle: 退款政策旧版\ntype: 政策\nstatus: 现行\n"
+        "effective_from: 2025-01-01\nsuperseded_by: KB-047\n---\n\n"
+        "# 退款政策旧版\n\n外卖订单在购买后 7 天内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-074_退款政策新版.md").write_text(
+        "---\ndoc_id: KB-047\ntitle: 退款政策新版\ntype: 政策\nstatus: 现行\n"
+        "effective_from: 2026-06-15\n---\n\n"
+        "# 退款政策新版\n\n外卖订单在送达后 24 小时内可以申请退款。\n",
+        encoding="utf-8",
+    )
+
+    documents, _ = load_knowledge_base(kb)
+    by_id = {document.doc_id: document for document in documents}
+    assert by_id["KB-073"].superseded_by == "KB-074"
+
+    retriever = Retriever(build_index(kb), date(2026, 9, 1))
+    now = retriever.search("现在外卖订单退款期限", top_k=5)
+    assert now.hits[0].doc_id == "KB-074"
+    assert all(hit.doc_id != "KB-073" for hit in now.ranked)
 
 
 def test_future_document_is_excluded_when_asking_a_past_date(tmp_path):

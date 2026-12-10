@@ -15,6 +15,8 @@ _NUM = r"\d{1,2}|[一二三四五六七八九十]{1,3}"
 _MONTH = re.compile(r"(%s)\s*月(?:份)?" % _NUM)
 _YEAR = re.compile(r"(20\d{2})\s*年")
 _FULL_DATE = re.compile(r"(20\d{2})[-/年]\s*(\d{1,2})[-/月]\s*(\d{1,2})\s*[日号]?")
+_DASH_MONTH = re.compile(r"(20\d{2})\s*-\s*(\d{1,2})(?!\s*-\s*\d)")
+_HALF_YEAR = re.compile(r"(上|下)半年")
 _DAY = re.compile(r"(%s)\s*[日号]" % _NUM)
 _WEEK = re.compile(r"第\s*(%s)\s*周" % _NUM)
 _RANGE = r"(?:到|至|~|～|-|—|–)"
@@ -116,8 +118,8 @@ def parse_time(text: str, today: date) -> TimeSpec:
 
     rest, ranged = _ranges(rest, base_year, spec)
     windows.extend(ranged)
-    if not windows:
-        windows.extend(_month_and_day_windows(rest, base_year, today, spec))
+    windows.extend(_half_year_windows(rest, base_year, spec))
+    windows.extend(_month_and_day_windows(rest, base_year, today, spec))
 
     windows.extend(_relative_windows(cleaned, today, spec, bool(windows)))
 
@@ -231,11 +233,28 @@ def _relative_windows(cleaned: str, today: date, spec: TimeSpec, has_windows: bo
     return windows
 
 
+def _half_year_windows(cleaned: str, year: int, spec: TimeSpec) -> list[tuple[str, str]]:
+    windows: list[tuple[str, str]] = []
+    for match in _HALF_YEAR.finditer(cleaned):
+        if match.group(1) == "上":
+            start, end = date(year, 1, 1), date(year, 6, 30)
+        else:
+            start, end = date(year, 7, 1), date(year, 12, 31)
+        windows.append((start.isoformat(), end.isoformat()))
+        spec.labels.append(match.group(0))
+    return windows
+
+
 def _month_and_day_windows(
     cleaned: str, year: int, today: date, spec: TimeSpec
 ) -> list[tuple[str, str]]:
     """处理“6 月”“6 月 18 日”“六月第二周”“618”这类零散写法。"""
     windows: list[tuple[str, str]] = []
+    for match in _DASH_MONTH.finditer(cleaned):
+        number = int(match.group(2))
+        if 1 <= number <= 12:
+            windows.append(month_window(int(match.group(1)), number))
+            spec.labels.append(match.group(0))
     months = [
         (match.start(), cn_number(match.group(1)))
         for match in _MONTH.finditer(cleaned)
@@ -261,6 +280,21 @@ def _month_and_day_windows(
             end = _clamp_day(year, month, number * 7)
             windows.append((start.isoformat(), end.isoformat()))
             spec.labels.append("%d月第%d周" % (month, number))
+            continue
+        if "月初" in segment:
+            point = _clamp_day(year, month, 1)
+            windows.append((point.isoformat(), point.isoformat()))
+            spec.labels.append("%d月初" % month)
+            continue
+        if "月中" in segment:
+            point = _clamp_day(year, month, 15)
+            windows.append((point.isoformat(), point.isoformat()))
+            spec.labels.append("%d月中" % month)
+            continue
+        if "月底" in segment or "月末" in segment:
+            point = _clamp_day(year, month, 31)
+            windows.append((point.isoformat(), point.isoformat()))
+            spec.labels.append("%d月底" % month)
             continue
         days = [cn_number(match.group(1)) for match in _DAY.finditer(segment)]
         days = [day for day in days if day and 1 <= day <= 31]

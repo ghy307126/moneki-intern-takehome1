@@ -40,6 +40,7 @@ class Document:
     text: str
     path: Path
     fmt: str
+    declared_id: Optional[str] = None
     doc_type: str = ""
     status: str = "现行"
     effective_from: Optional[date] = None
@@ -265,6 +266,7 @@ def load_document(path: Path) -> Optional[Document]:
         text=text.strip("\n"),
         path=path,
         fmt=fmt,
+        declared_id=declared_id or None,
         doc_type=doc_type,
         status=str(meta.get("status") or "现行").strip(),
         effective_from=_as_date(meta.get("effective_from")) or _effective_from_body(text),
@@ -313,4 +315,23 @@ def load_knowledge_base(kb_dir: Path) -> tuple[list[Document], list[str]]:
         seen[document.doc_id] = path
         warnings.extend(document.warnings)
         documents.append(document)
+    # 文件头编号写错时，其他文档可能仍按错编号写 superseded_by。
+    # 只要这个错编号没有对应真实文档，就把它映射回文件名编号，保住版本链。
+    known = {document.doc_id for document in documents}
+    id_map = {
+        document.declared_id: document.doc_id
+        for document in documents
+        if document.declared_id
+        and document.declared_id != document.doc_id
+        and document.declared_id not in known
+    }
+    if id_map:
+        for document in documents:
+            reference = document.superseded_by
+            if reference in id_map:
+                warnings.append(
+                    "%s：superseded_by=%s 按文件名编号修正为 %s"
+                    % (document.path.name, reference, id_map[reference])
+                )
+                document.superseded_by = id_map[reference]
     return documents, warnings
