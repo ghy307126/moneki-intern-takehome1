@@ -121,9 +121,11 @@ def parse_time(text: str, today: date) -> TimeSpec:
         rest = rest.replace(match.group(0), "")
 
     windows.extend(_half_year_windows(rest, base_year, spec))
-    if not windows:
-        # 有范围时不再回头解析残留的“6月”，否则“6月18日至20日”会被扩成整月。
-        windows.extend(_month_and_day_windows(rest, base_year, today, spec))
+    windows.extend(
+        _month_and_day_windows(
+            rest, base_year, today, spec, allow_month_only=not windows
+        )
+    )
 
     windows.extend(_relative_windows(cleaned, today, spec, bool(windows)))
 
@@ -250,7 +252,11 @@ def _half_year_windows(cleaned: str, year: int, spec: TimeSpec) -> list[tuple[st
 
 
 def _month_and_day_windows(
-    cleaned: str, year: int, today: date, spec: TimeSpec
+    cleaned: str,
+    year: int,
+    today: date,
+    spec: TimeSpec,
+    allow_month_only: bool = True,
 ) -> list[tuple[str, str]]:
     """处理“6 月”“6 月 18 日”“六月第二周”“618”这类零散写法。"""
     windows: list[tuple[str, str]] = []
@@ -303,6 +309,9 @@ def _month_and_day_windows(
         days = [cn_number(match.group(1)) for match in _DAY.finditer(segment)]
         days = [day for day in days if day and 1 <= day <= 31]
         if not days:
+            if not allow_month_only:
+                # 这个“6月”是“6月18日至20日”被吃掉范围后残留的月份，不能再扩成整月。
+                continue
             windows.append(month_window(year, month))
             spec.labels.append("%d月" % month)
             continue

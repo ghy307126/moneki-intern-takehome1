@@ -302,6 +302,13 @@ def test_day_range_is_not_expanded_to_whole_month():
     assert spec.as_of == date(2026, 6, 20)
 
 
+def test_full_date_and_day_date_in_same_sentence_are_both_kept():
+    spec = parse_time("2026年6月18日和6月20日的退款政策", date(2026, 9, 1))
+
+    assert spec.windows == [("2026-06-18", "2026-06-18"), ("2026-06-20", "2026-06-20")]
+    assert spec.as_of == date(2026, 6, 20)
+
+
 def test_superseded_by_wrong_header_id_is_remapped(tmp_path):
     kb = tmp_path / "kb"
     kb.mkdir()
