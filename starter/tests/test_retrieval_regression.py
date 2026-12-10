@@ -295,6 +295,13 @@ def test_additional_date_formats_resolve_as_of():
     assert parse_time("2026年5月底的退款政策", today).as_of == date(2026, 5, 31)
 
 
+def test_day_range_is_not_expanded_to_whole_month():
+    spec = parse_time("2026年6月18日至20日的退款政策", date(2026, 9, 1))
+
+    assert spec.windows == [("2026-06-18", "2026-06-20")]
+    assert spec.as_of == date(2026, 6, 20)
+
+
 def test_superseded_by_wrong_header_id_is_remapped(tmp_path):
     kb = tmp_path / "kb"
     kb.mkdir()

@@ -106,7 +106,11 @@ def parse_time(text: str, today: date) -> TimeSpec:
     windows: list[tuple[str, str]] = []
     rest = cleaned
 
-    for match in _FULL_DATE.finditer(cleaned):
+    # 先吃“6月18日至20日”这类范围，再处理孤立日期；
+    # 否则 6月18日 会先被当成单日抠掉，后面的“至20日”就丢了。
+    rest, ranged = _ranges(rest, base_year, spec)
+    windows.extend(ranged)
+    for match in _FULL_DATE.finditer(rest):
         y, m, d = (int(part) for part in match.groups())
         try:
             day = date(y, m, d)
@@ -116,10 +120,10 @@ def parse_time(text: str, today: date) -> TimeSpec:
         spec.labels.append(match.group(0))
         rest = rest.replace(match.group(0), "")
 
-    rest, ranged = _ranges(rest, base_year, spec)
-    windows.extend(ranged)
     windows.extend(_half_year_windows(rest, base_year, spec))
-    windows.extend(_month_and_day_windows(rest, base_year, today, spec))
+    if not windows:
+        # 有范围时不再回头解析残留的“6月”，否则“6月18日至20日”会被扩成整月。
+        windows.extend(_month_and_day_windows(rest, base_year, today, spec))
 
     windows.extend(_relative_windows(cleaned, today, spec, bool(windows)))
 
