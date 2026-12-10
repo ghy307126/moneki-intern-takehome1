@@ -241,7 +241,16 @@ def load_document(path: Path) -> Optional[Document]:
         meta = {"title": html_title.split("-")[0].strip() or html_title}
 
     match = _DOC_ID.match(path.name)
-    doc_id = str(meta.get("doc_id") or (match.group(1) if match else "")).strip()
+    filename_id = match.group(1) if match else ""
+    declared_id = str(meta.get("doc_id") or "").strip()
+    # 契约 §0：doc_id 是文件名开头的编号。文件头写错了也以文件名为准，
+    # 否则检索结果、取代关系和缓存都会对不上。
+    doc_id = filename_id or declared_id
+    if filename_id and declared_id and filename_id != declared_id:
+        warnings.append(
+            "%s：文件头 doc_id=%s 与文件名编号 %s 不一致，以文件名编号为准"
+            % (path.name, declared_id, filename_id)
+        )
     if not doc_id:
         return None
 

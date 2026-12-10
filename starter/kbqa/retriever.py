@@ -11,6 +11,7 @@ from typing import Optional
 from .entities import focus_kinds, wants_historical
 from .index import BM25Index, load_index
 from .sanitize import sanitize
+from .timeparse import parse_time
 from .tokenizer import content_tokens, normalise, tokenize
 
 ALIAS_WEIGHT = 0.6
@@ -136,6 +137,13 @@ class Retriever:
         ends = self._effective_to.get(doc_id)
         if ends and as_of.isoformat() >= ends:
             return "该版本自 %s 起已被 %s 取代" % (ends, meta.get("superseded_by"))
+        status = str(meta.get("status") or "")
+        if (
+            any(word in status for word in ("废止", "作废", "失效"))
+            and not ends
+            and as_of >= self.today
+        ):
+            return "文档状态为%s" % status
         starts = meta.get("effective_from")
         if starts and starts > as_of.isoformat() and doc_id in self._in_chain:
             return "该版本自 %s 起才生效，晚于问题所指的 %s" % (starts, as_of.isoformat())
@@ -268,10 +276,20 @@ class Retriever:
         numeric: bool = False,
         historical: Optional[bool] = None,
     ) -> SearchResult:
-        as_of = as_of or self.today
+        spec = None
+        if as_of is None or historical is None:
+            spec = parse_time(query, self.today)
+        if as_of is None:
+            # “2026年5月的时候”“今年7月”问的是当时有效的那一版：
+            # 把判定时点挪到那段时间的最后一天，而不是永远用今天。
+            dated = bool(spec.windows) and spec.as_of is not None and spec.as_of < self.today
+            as_of = spec.as_of if dated else self.today
+        else:
+            dated = as_of < self.today
         if historical is None:
-            # `/api/retrieve` 没有规划器，问句里的“旧口径/以前”只能在这里认。
-            historical = wants_historical(query)
+            # 给了具体过去日期的，按日期过滤版本；“以前/旧版”这种没给日期的，
+            # 才整体放开已废止文档。
+            historical = wants_historical(query) and not dated
         allowed: set[int] = set()
         filtered: list[dict] = []
         excluded: set[str] = set()
