@@ -140,6 +140,19 @@
 | 修复 | commit `dc9458f`：`/api/retrieve` 在 `as_of` 为空时调用 `parse_time(query, today)`；如果问句给了明确的过去时间窗，就把 `as_of` 设为该时间窗的最后一天，并按生效日期过滤版本（未来版本排除、当时有效的旧版放回）。只有“以前/旧版”这类没给日期的问法，才整体放开已废止文档。另补一条兜底：状态为已废止但找不到继任文档的，在当前时点排除，查历史日期时仍保留。`INDEX_VERSION` 同步升到 `bm25-6`。 |
 | 回归测试 | `tests/test_retrieval_regression.py::test_explicit_past_month_picks_version_effective_then`。在上一提交 `968af6c` 上红（5 月查询 top1 是 `KB-502`）；修复后 5 月、7 月、现在分别命中对应版本。 |
 
+### 边界补充：日期解析与版本切换（自查）
+
+按“只写年份、精确到日、未来生效、已废止但无继任”四类边界各造了一个最小知识库，确认修复前的问题：
+
+| 边界 | 修复前 | 修复后 | 回归测试 |
+|---|---|---|---|
+| 只写“2025年”没有月份 | `parse_time` 没有窗口，`as_of` 仍是今天，返回现行版 `KB-502` | 按 `2025-12-31` 判定，返回当时有效的 `KB-500` | `test_explicit_past_month_picks_version_effective_then` 中的 `year_only` |
+| 过去日期 + 一篇很晚才生效的独立文档 | 未来文档进入 `ranked`，5 月查询 top1 是 `KB-503` | 过去时点排除所有 `effective_from > as_of` 的文档，top1 回到 `KB-500` | `test_future_document_is_excluded_when_asking_a_past_date` |
+| 已废止但没有写继任文档 | 历史问法仍按 0.8 降权 | 状态为已废止也视为历史版本，按 1.6 加权 | `test_retired_document_without_successor_counts_as_history` |
+| 换版当天（6 月 14 日 vs 6 月 15 日） | 边界判断本身正确 | 6 月 14 日命中旧版 `KB-500`，6 月 15 日命中新版 `KB-501` | 同上的 `before_switch` / `switch_day` |
+
+修复 commit：`8dfb7fd`。目前保留的已知限制：问“某个月”时按该月最后一天判定，月底换版和月中换版会选到不同结果；一句话里同时问两个历史时间段时，`/api/retrieve` 只按最后一个窗口判定；`上半年/下半年`、`月初/月中/月底`、`2026-05` 这种短横线月份还没有单独解析。这些不在本轮反馈的例子内，已作为后续可改进项记录。
+
 ## 附注：测试夹具会污染后续用例（不是产品 bug）
 
 新增检索回归测试时，`test_retrieve_ranks_the_right_document` 一度只返回 1 条假结果。排查发现 `tests/conftest.py` 的 `client` fixture 直接把 `Retriever.search` 替换成假函数且不恢复，session 结束后仍生效，导致真实检索用例拿到 `KB-013` 的固定结果。把 fixture 改成函数级并在 `finally` 中恢复原方法后，28 个用例全部通过。这条只影响测试隔离，不影响服务。
