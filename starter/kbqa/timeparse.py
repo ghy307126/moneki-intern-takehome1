@@ -124,6 +124,11 @@ def parse_time(text: str, today: date) -> TimeSpec:
         for item in years:
             windows.append((date(item, 1, 1).isoformat(), date(item, 12, 31).isoformat()))
             spec.labels.append("%d年" % item)
+    elif len(years) == 1 and not has_month_expression:
+        # 单个年份也展开成整年，这样年中换版时两版都能进入候选。
+        item = years[0]
+        windows.append((date(item, 1, 1).isoformat(), date(item, 12, 31).isoformat()))
+        spec.labels.append("%d年" % item)
 
     # 先吃“6月18日至20日”这类范围，再处理孤立日期；
     # 否则 6月18日 会先被当成单日抠掉，后面的“至20日”就丢了。

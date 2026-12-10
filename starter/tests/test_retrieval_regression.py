@@ -349,6 +349,34 @@ def test_superseded_by_wrong_header_id_is_remapped(tmp_path):
     assert all(hit.doc_id != "KB-073" for hit in now.ranked)
 
 
+def test_single_past_year_keeps_versions_changed_during_year(tmp_path):
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-600_退款政策v1.md").write_text(
+        "---\ndoc_id: KB-600\ntitle: 退款政策 v1\ntype: 政策\nstatus: 已废止\n"
+        "effective_from: 2025-01-01\nsuperseded_by: KB-601\n---\n\n"
+        "# 退款政策 v1\n\n外卖订单在购买后 7 天内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-601_退款政策v2.md").write_text(
+        "---\ndoc_id: KB-601\ntitle: 退款政策 v2\ntype: 政策\nstatus: 已废止\n"
+        "effective_from: 2025-07-01\nsuperseded_by: KB-602\n---\n\n"
+        "# 退款政策 v2\n\n外卖订单在送达后 24 小时内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-602_退款政策v3.md").write_text(
+        "---\ndoc_id: KB-602\ntitle: 退款政策 v3\ntype: 政策\nstatus: 现行\n"
+        "effective_from: 2026-06-01\n---\n\n"
+        "# 退款政策 v3\n\n外卖订单在送达后 48 小时内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    retriever = Retriever(build_index(kb), date(2026, 9, 1))
+
+    result = retriever.search("2025年的退款政策", top_k=5)
+
+    assert {"KB-600", "KB-601"} <= {hit.doc_id for hit in result.ranked}
+
+
 def test_future_document_is_excluded_when_asking_a_past_date(tmp_path):
     kb = tmp_path / "kb"
     kb.mkdir()
