@@ -264,10 +264,62 @@ def test_explicit_past_month_picks_version_effective_then(tmp_path):
     may = retriever.search("2026年5月的时候外卖订单的退款期限是多久", top_k=5)
     assert may.hits[0].doc_id == "KB-500"
 
+    before_switch = retriever.search("2026年6月14日的退款期限是多久", top_k=5)
+    assert before_switch.hits[0].doc_id == "KB-500"
+
+    switch_day = retriever.search("2026年6月15日的退款期限是多久", top_k=5)
+    assert switch_day.hits[0].doc_id == "KB-501"
+
     july = retriever.search("今年7月的时候外卖订单多久内可以退款", top_k=5)
     assert july.hits[0].doc_id == "KB-501"
 
+    year_only = retriever.search("2025年的时候外卖订单的退款期限是多久", top_k=5)
+    assert year_only.hits[0].doc_id == "KB-500"
+
     now = retriever.search("现在外卖订单多久内可以退款", top_k=5)
     assert now.hits[0].doc_id == "KB-502"
+
+
+def test_future_document_is_excluded_when_asking_a_past_date(tmp_path):
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-500_退款政策v1.md").write_text(
+        "---\ndoc_id: KB-500\ntitle: 退款政策 v1\ntype: 政策\nstatus: 已废止\n"
+        "effective_from: 2025-01-01\nsuperseded_by: KB-501\n---\n\n"
+        "# 退款政策 v1\n\n外卖订单在购买后 7 天内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-501_退款政策v2.md").write_text(
+        "---\ndoc_id: KB-501\ntitle: 退款政策 v2\ntype: 政策\nstatus: 现行\n"
+        "effective_from: 2026-06-15\n---\n\n"
+        "# 退款政策 v2\n\n外卖订单在送达后 24 小时内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-503_未来生效的说明.md").write_text(
+        "---\ndoc_id: KB-503\ntitle: 退款期限补充说明\ntype: 通知\nstatus: 现行\n"
+        "effective_from: 2026-08-01\n---\n\n"
+        "# 退款期限补充说明\n\n外卖订单在送达后 48 小时内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    retriever = Retriever(build_index(kb), date(2026, 9, 1))
+
+    result = retriever.search("2026年5月外卖订单的退款期限是多久", top_k=5)
+
+    assert result.hits[0].doc_id == "KB-500"
+    assert all(hit.doc_id != "KB-503" for hit in result.ranked)
+
+
+def test_retired_document_without_successor_counts_as_history(tmp_path):
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-504_旧版说明.md").write_text(
+        "---\ndoc_id: KB-504\ntitle: 旧版退款说明\ntype: 政策\nstatus: 已废止\n"
+        "effective_from: 2025-01-01\n---\n\n"
+        "# 旧版退款说明\n\n外卖订单在购买后 7 天内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    retriever = Retriever(build_index(kb), date(2026, 9, 1))
+
+    assert retriever._history_factor("KB-504", True) == 1.6
 
 

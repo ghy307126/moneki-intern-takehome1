@@ -145,8 +145,11 @@ class Retriever:
         ):
             return "文档状态为%s" % status
         starts = meta.get("effective_from")
-        if starts and starts > as_of.isoformat() and doc_id in self._in_chain:
-            return "该版本自 %s 起才生效，晚于问题所指的 %s" % (starts, as_of.isoformat())
+        if starts and starts > as_of.isoformat():
+            # 明确问过去某个时间时，任何“那之后才生效”的文档都不属于当时；
+            # 问“现在”时只排除同一版本链里的未来版本，避免误伤预告类通知。
+            if doc_id in self._in_chain or as_of < self.today:
+                return "该版本自 %s 起才生效，晚于问题所指的 %s" % (starts, as_of.isoformat())
         return None
 
     def _multiplier(
@@ -230,7 +233,9 @@ class Retriever:
         if not historical:
             return 1.0
         meta = self.index.docs_meta.get(doc_id, {})
-        return 1.6 if meta.get("superseded_by") else 0.8
+        status = str(meta.get("status") or "")
+        retired = any(word in status for word in ("废止", "作废", "失效"))
+        return 1.6 if meta.get("superseded_by") or retired else 0.8
 
     def _store_concepts(self, query: str) -> list[str]:
         found = []
@@ -283,7 +288,12 @@ class Retriever:
             # “2026年5月的时候”“今年7月”问的是当时有效的那一版：
             # 把判定时点挪到那段时间的最后一天，而不是永远用今天。
             dated = bool(spec.windows) and spec.as_of is not None and spec.as_of < self.today
-            as_of = spec.as_of if dated else self.today
+            if not dated and not spec.windows and spec.year and spec.year < self.today.year:
+                # 只说了“2025年”时没有窗口，按那一年最后一天判定版本。
+                as_of = date(spec.year, 12, 31)
+                dated = True
+            else:
+                as_of = spec.as_of if dated else self.today
         else:
             dated = as_of < self.today
         if historical is None:
