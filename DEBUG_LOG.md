@@ -116,6 +116,30 @@
 | 回归测试 | `test_legacy_oa_export_uses_title_line`、`test_money_question_prefers_document_with_amount` 在上一提交 `fa73e6f` 上都是红的；`test_precise_phrase_and_title_outrank_long_decoy` 作为组合信号的守卫。 |
 | 结果 | TOP1 从 12/15 提升到 15/15，TOP3/TOP5 均为 100%；公开评测仍为 22/22。 |
 
+## 第二轮：文档编号与历史版本
+
+### 问题 1：文件头 doc_id 覆盖了文件名编号
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 第二轮反馈：知识库里有一份文件名以 `KB-074` 开头的通知，文件头写的是 `doc_id: KB-047`；检索命中它时，服务返回的 `doc_id` 是 `KB-047`，按契约应为 `KB-074`。 |
+| 假设 | 第一轮所有样本的文件名编号和 YAML 头都一致，所以没暴露。先怀疑是索引缓存复用了旧编号；用最小知识库重建后仍然返回 `KB-047`，排除缓存，问题在加载阶段。 |
+| 验证 | 构造 `KB-074_退款通知.md`，文件头故意写 `doc_id: KB-047`，正文写退款期限。修复前 `load_knowledge_base` 返回的文档编号是 `KB-047`，检索 top1 的 `doc_id` 也是 `KB-047`；回归测试报 `AssertionError: assert 'KB-047' == 'KB-074'`。 |
+| 根因 | `starter/kbqa/loader.py` 的 `load_document` 写成 `doc_id = meta.get("doc_id") or 文件名编号`，YAML 头优先级更高；契约 §0 规定 `doc_id` 指文件名开头的编号。 |
+| 修复 | commit `dc9458f`：文件名编号优先，只有文件名没有编号时才回退到 YAML 头；两者不一致时写入告警。`INDEX_VERSION` 升到 `bm25-6`，强制按新编号重建。 |
+| 回归测试 | `tests/test_retrieval_regression.py::test_filename_doc_id_wins_over_front_matter`。在上一提交 `968af6c` 上红，实际得到 `KB-047`；修复后文档编号和检索结果都是 `KB-074`。 |
+
+### 问题 2：问过去某个时间的规定，没有返回当时有效的版本
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 第二轮反馈的三个例子：问 2026 年 5 月的退款期限，前 5 条应有 `KB-012`；问 2026 年 6 月的充值赠送，前 5 条应有 `KB-010`；如果退款政策再出新版、`KB-013` 改为已废止，问今年 7 月时前 5 条应有 `KB-013`。服务默认按“今天”过滤，旧版被当成已废止排除。 |
+| 假设 | `/api/retrieve` 没有走规划器，`Retriever.search` 默认 `as_of = today`；`historical` 只认“以前/旧版”这类词，没有识别“2026年5月”“今年7月”这种明确日期。先造一条三版本链，排除是排序或别名问题。 |
+| 验证 | 构造 `KB-500`（2025-01-01 生效，被 `KB-501` 取代）、`KB-501`（2026-06-15 生效，被 `KB-502` 取代）、`KB-502`（2026-08-01 生效）。问“2026年5月……”时修复前 top1 是 `KB-502`，回归测试报 `AssertionError: assert 'KB-502' == 'KB-500'`；修复后 5 月命中 `KB-500`、7 月命中 `KB-501`、“现在”命中 `KB-502`。在真实知识库上复核：5 月退款题 top1 为 `KB-012`，6 月充值题 `KB-010` 在前 5，7 月退款题 top1 为 `KB-013`。 |
+| 根因 | `starter/kbqa/retriever.py` 的 `search` 在调用方没给 `as_of` 时直接使用 `self.today`，并且只在问句出现“以前/旧版”时才放开已废止文档；没有用已有的 `timeparse.parse_time` 把具体过去日期转成判定时点，导致 `_eligible` 按今天把当时有效的旧版过滤掉。 |
+| 修复 | commit `dc9458f`：`/api/retrieve` 在 `as_of` 为空时调用 `parse_time(query, today)`；如果问句给了明确的过去时间窗，就把 `as_of` 设为该时间窗的最后一天，并按生效日期过滤版本（未来版本排除、当时有效的旧版放回）。只有“以前/旧版”这类没给日期的问法，才整体放开已废止文档。另补一条兜底：状态为已废止但找不到继任文档的，在当前时点排除，查历史日期时仍保留。`INDEX_VERSION` 同步升到 `bm25-6`。 |
+| 回归测试 | `tests/test_retrieval_regression.py::test_explicit_past_month_picks_version_effective_then`。在上一提交 `968af6c` 上红（5 月查询 top1 是 `KB-502`）；修复后 5 月、7 月、现在分别命中对应版本。 |
+
 ## 附注：测试夹具会污染后续用例（不是产品 bug）
 
 新增检索回归测试时，`test_retrieve_ranks_the_right_document` 一度只返回 1 条假结果。排查发现 `tests/conftest.py` 的 `client` fixture 直接把 `Retriever.search` 替换成假函数且不恢复，session 结束后仍生效，导致真实检索用例拿到 `KB-013` 的固定结果。把 fixture 改成函数级并在 `finally` 中恢复原方法后，28 个用例全部通过。这条只影响测试隔离，不影响服务。
