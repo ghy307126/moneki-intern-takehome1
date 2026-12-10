@@ -15,7 +15,7 @@ _NUM = r"\d{1,2}|[一二三四五六七八九十]{1,3}"
 _MONTH = re.compile(r"(%s)\s*月(?:份)?" % _NUM)
 _YEAR = re.compile(r"(20\d{2})\s*年")
 _FULL_DATE = re.compile(r"(20\d{2})[-/年]\s*(\d{1,2})[-/月]\s*(\d{1,2})\s*[日号]?")
-_DASH_MONTH = re.compile(r"(20\d{2})\s*-\s*(\d{1,2})(?!\s*-\s*\d)")
+_DASH_MONTH = re.compile(r"(20\d{2})\s*[-/]\s*(\d{1,2})(?!\s*[-/]\s*\d)")
 _HALF_YEAR = re.compile(r"(上|下)半年")
 _DAY = re.compile(r"(%s)\s*[日号]" % _NUM)
 _WEEK = re.compile(r"第\s*(%s)\s*周" % _NUM)
@@ -106,6 +106,25 @@ def parse_time(text: str, today: date) -> TimeSpec:
     windows: list[tuple[str, str]] = []
     rest = cleaned
 
+    # “2025年和2026年”这种多个纯年份，各自展开成整年；有月份/范围时交给后面的解析器。
+    years = sorted({int(match.group(1)) for match in _YEAR.finditer(cleaned)})
+    has_month_expression = any(
+        pattern.search(cleaned)
+        for pattern in (
+            _MONTH,
+            _DASH_MONTH,
+            _HALF_YEAR,
+            _FULL_DATE,
+            _DATE_RANGE,
+            _MONTH_RANGE,
+            _DAY_RANGE,
+        )
+    )
+    if len(years) > 1 and not has_month_expression:
+        for item in years:
+            windows.append((date(item, 1, 1).isoformat(), date(item, 12, 31).isoformat()))
+            spec.labels.append("%d年" % item)
+
     # 先吃“6月18日至20日”这类范围，再处理孤立日期；
     # 否则 6月18日 会先被当成单日抠掉，后面的“至20日”就丢了。
     rest, ranged = _ranges(rest, base_year, spec)
@@ -123,7 +142,12 @@ def parse_time(text: str, today: date) -> TimeSpec:
     windows.extend(_half_year_windows(rest, base_year, spec))
     windows.extend(
         _month_and_day_windows(
-            rest, base_year, today, spec, allow_month_only=not windows
+            rest,
+            base_year,
+            today,
+            spec,
+            allow_month_only=not windows,
+            covered_months=_covered_months(windows),
         )
     )
 
@@ -251,12 +275,26 @@ def _half_year_windows(cleaned: str, year: int, spec: TimeSpec) -> list[tuple[st
     return windows
 
 
+def _covered_months(windows: list[tuple[str, str]]) -> set[tuple[int, int]]:
+    covered: set[tuple[int, int]] = set()
+    for start, end in windows:
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+        year, month = first.year, first.month
+        while (year, month) <= (last.year, last.month):
+            covered.add((year, month))
+            month += 1
+            if month > 12:
+                year, month = year + 1, 1
+    return covered
+
+
 def _month_and_day_windows(
     cleaned: str,
     year: int,
     today: date,
     spec: TimeSpec,
     allow_month_only: bool = True,
+    covered_months: Optional[set[tuple[int, int]]] = None,
 ) -> list[tuple[str, str]]:
     """处理“6 月”“6 月 18 日”“六月第二周”“618”这类零散写法。"""
     windows: list[tuple[str, str]] = []
@@ -309,7 +347,7 @@ def _month_and_day_windows(
         days = [cn_number(match.group(1)) for match in _DAY.finditer(segment)]
         days = [day for day in days if day and 1 <= day <= 31]
         if not days:
-            if not allow_month_only:
+            if not allow_month_only and (year, month) in (covered_months or set()):
                 # 这个“6月”是“6月18日至20日”被吃掉范围后残留的月份，不能再扩成整月。
                 continue
             windows.append(month_window(year, month))

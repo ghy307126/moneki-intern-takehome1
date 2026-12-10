@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -295,17 +295,30 @@ class Retriever:
                 dated = True
             else:
                 as_of = spec.as_of if dated else self.today
-            if dated and len(spec.windows) > 1:
-                # 一句话问两个历史时点时，两个时点各自有效的版本都要保留。
-                as_of_points = sorted(
-                    {
-                        date.fromisoformat(end)
-                        for _, end in spec.windows
-                        if date.fromisoformat(end) < self.today
-                    }
-                )
-                if as_of_points:
-                    as_of = max(as_of_points)
+            if spec.windows:
+                # 一个历史区间里只要换过版，就把换版前后都当作判定点：
+                # 问“6月”但版本在 6 月 15 日切换时，6 月 14 日和 15 日各自有效的版本都保留。
+                point_set: set[date] = set()
+                for start, end in spec.windows:
+                    first = date.fromisoformat(start)
+                    last = min(date.fromisoformat(end), self.today)
+                    if first > last:
+                        continue
+                    point_set.add(first)
+                    point_set.add(last)
+                    for meta in self.index.docs_meta.values():
+                        raw = meta.get("effective_from")
+                        if not raw:
+                            continue
+                        change = date.fromisoformat(raw)
+                        if first < change <= last:
+                            point_set.add(change - timedelta(days=1))
+                            point_set.add(change)
+                candidates = sorted(point for point in point_set if point <= self.today)
+                if len(candidates) > 1:
+                    as_of_points = candidates
+                    as_of = max(candidates)
+                    dated = as_of < self.today
         else:
             dated = as_of < self.today
         if historical is None:

@@ -280,6 +280,12 @@ def test_explicit_past_month_picks_version_effective_then(tmp_path):
     both = retriever.search("2026年5月和7月的退款政策", top_k=5)
     assert {"KB-500", "KB-501"} <= {hit.doc_id for hit in both.ranked}
 
+    mid_june = retriever.search("2026年6月的退款政策", top_k=5)
+    assert {"KB-500", "KB-501"} <= {hit.doc_id for hit in mid_june.ranked}
+
+    multi_year = retriever.search("2025年和2026年的退款政策", top_k=5)
+    assert {"KB-500", "KB-501", "KB-502"} <= {hit.doc_id for hit in multi_year.ranked}
+
     now = retriever.search("现在外卖订单多久内可以退款", top_k=5)
     assert now.hits[0].doc_id == "KB-502"
 
@@ -288,6 +294,7 @@ def test_additional_date_formats_resolve_as_of():
     today = date(2026, 9, 1)
 
     assert parse_time("2026-05 的退款政策", today).as_of == date(2026, 5, 31)
+    assert parse_time("2026/05 的退款政策", today).as_of == date(2026, 5, 31)
     assert parse_time("2025年上半年的退款政策", today).as_of == date(2025, 6, 30)
     assert parse_time("2025年下半年的退款政策", today).as_of == date(2025, 12, 31)
     assert parse_time("2026年5月初的退款政策", today).as_of == date(2026, 5, 1)
@@ -307,6 +314,13 @@ def test_full_date_and_day_date_in_same_sentence_are_both_kept():
 
     assert spec.windows == [("2026-06-18", "2026-06-18"), ("2026-06-20", "2026-06-20")]
     assert spec.as_of == date(2026, 6, 20)
+
+
+def test_full_date_and_whole_month_in_same_sentence_are_both_kept():
+    spec = parse_time("2026年5月1日和6月的退款政策", date(2026, 9, 1))
+
+    assert spec.windows == [("2026-05-01", "2026-05-01"), ("2026-06-01", "2026-06-30")]
+    assert spec.as_of == date(2026, 6, 30)
 
 
 def test_superseded_by_wrong_header_id_is_remapped(tmp_path):
