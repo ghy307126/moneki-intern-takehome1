@@ -677,6 +677,30 @@ def test_relative_year_with_spaces_and_fullwidth():
     assert parse_time("前年 5 月以前的退款政策", today).windows == [("2024-01-01", "2024-04-30")]
 
 
+def test_quarter_ranges_and_week_windows():
+    today = date(2026, 9, 1)
+
+    assert parse_time("2025Q1到Q3的退款政策", today).windows == [("2025-01-01", "2025-09-30")]
+    assert parse_time(
+        "2025年第四季度到2026年第一季度的退款政策", today
+    ).windows == [("2025-10-01", "2026-03-31")]
+    assert parse_time("上周的退款政策", today).windows == [("2026-08-24", "2026-08-30")]
+    assert parse_time("上上周的退款政策", today).windows == [("2026-08-17", "2026-08-23")]
+    assert parse_time("本周的退款政策", today).windows == [("2026-08-31", "2026-09-06")]
+    assert parse_time("本年度退款政策", today).windows == [("2026-01-01", "2026-12-31")]
+    assert parse_time("下下周退款政策", today).future is True
+
+
+def test_edge_before_and_short_range_end_day():
+    today = date(2026, 9, 1)
+
+    assert parse_time("2025年5月中旬以前的退款政策", today).windows == [("2025-01-01", "2025-05-10")]
+    assert parse_time("2025年5月底以前的退款政策", today).windows == [("2025-01-01", "2025-05-30")]
+    assert parse_time("去年年底以前的退款政策", today).windows == [("2025-01-01", "2025-12-30")]
+    assert parse_time("2025年5月到6月30日的退款政策", today).windows == [("2025-05-01", "2025-06-30")]
+    assert parse_time("2025年5月到6月15日的退款政策", today).windows == [("2025-05-01", "2025-06-15")]
+
+
 def test_relative_year_scoped_ranges_and_multi_year():
     today = date(2026, 9, 1)
 
