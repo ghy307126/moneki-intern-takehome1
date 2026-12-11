@@ -33,10 +33,10 @@ _DAY_RANGE = re.compile(r"(%s)\s*[日号]\s*%s\s*(%s)\s*[日号]" % (_NUM, _RANG
 _QUARTER = re.compile(r"(?:(20\d{2})\s*年)?\s*(?:第?([1-4一二三四])\s*季度|[Qq]([1-4]))")
 _YEAR_EDGE = re.compile(r"(?:(20\d{2})\s*年)?\s*(年初|年底|年末|年中)")
 _DIRECTIONAL = re.compile(
-    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月\s*(?:以后|之后|起|开始|以来|到现在|至今)" % _NUM
+    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?\s*(?:以后|之后|起|开始|以来|到现在|至今)" % _NUM
 )
 _MONTH_BEFORE = re.compile(
-    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月\s*(?:以前|之前)" % _NUM
+    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?\s*(?:以前|之前)" % _NUM
 )
 _YEAR_AFTER = re.compile(r"(20\d{2})\s*年\s*(?:以后|之后|起|开始|以来)")
 

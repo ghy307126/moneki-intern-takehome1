@@ -361,6 +361,12 @@ def test_backward_month_and_forward_year_direction():
     assert before_no_year.windows == [("2026-01-01", "2026-04-30")]
     assert before_no_year.as_of == date(2026, 4, 30)
 
+    with_suffix = parse_time("2025年5月份以前的退款政策", today)
+    assert with_suffix.windows == [("2025-01-01", "2025-04-30")]
+
+    after_suffix = parse_time("2025年5月份以后的退款政策", today)
+    assert after_suffix.windows == [("2025-05-01", "2026-09-01")]
+
     after = parse_time("2025年以后的退款政策", today)
     assert after.windows == [("2025-01-01", "2026-09-01")]
     assert after.as_of == today
