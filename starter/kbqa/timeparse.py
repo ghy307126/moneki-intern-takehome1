@@ -30,6 +30,11 @@ _MONTH_RANGE = re.compile(
     r"(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?\s*%s\s*(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?" % (_NUM, _RANGE, _NUM)
 )
 _DAY_RANGE = re.compile(r"(%s)\s*[日号]\s*%s\s*(%s)\s*[日号]" % (_NUM, _RANGE, _NUM))
+_QUARTER = re.compile(r"(?:(20\d{2})\s*年)?\s*(?:第?([1-4一二三四])\s*季度|[Qq]([1-4]))")
+_YEAR_EDGE = re.compile(r"(?:(20\d{2})\s*年)?\s*(年初|年底|年末|年中)")
+_DIRECTIONAL = re.compile(
+    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月\s*(?:以后|之后|起|开始|以来|到现在|至今)" % _NUM
+)
 
 RELATIVE_WHOLE = ("最近", "近期", "这段时间", "整体", "总体", "目前为止", "至今", "累计", "全部时间")
 #: 指向未来的说法：数据区间之外，只能如实说没有数据。
@@ -118,6 +123,9 @@ def parse_time(text: str, today: date) -> TimeSpec:
             _DATE_RANGE,
             _MONTH_RANGE,
             _DAY_RANGE,
+            _QUARTER,
+            _YEAR_EDGE,
+            _DIRECTIONAL,
         )
     )
     if len(years) > 1 and not has_month_expression:
@@ -129,6 +137,43 @@ def parse_time(text: str, today: date) -> TimeSpec:
         item = years[0]
         windows.append((date(item, 1, 1).isoformat(), date(item, 12, 31).isoformat()))
         spec.labels.append("%d年" % item)
+
+    # “2025年初/年底”“2025年第一季度”这类粒度单独成窗，不再退化成整年。
+    quarter_match = _QUARTER.search(cleaned)
+    edge_match = _YEAR_EDGE.search(cleaned)
+    if quarter_match or edge_match:
+        granularity_year = year or today.year
+        if quarter_match:
+            raw = quarter_match.group(2) or quarter_match.group(3)
+            quarter = cn_number(raw)
+            if quarter and 1 <= quarter <= 4:
+                first = (quarter - 1) * 3 + 1
+                windows.append((date(granularity_year, first, 1).isoformat(), month_window(granularity_year, first + 2)[1]))
+                spec.labels.append(quarter_match.group(0))
+        else:
+            word = edge_match.group(2)
+            if word == "年初":
+                point = date(granularity_year, 1, 1)
+                windows.append((point.isoformat(), point.isoformat()))
+            elif word in ("年底", "年末"):
+                point = date(granularity_year, 12, 31)
+                windows.append((point.isoformat(), point.isoformat()))
+            else:
+                point = date(granularity_year, 7, 1)
+                windows.append((point.isoformat(), point.isoformat()))
+            spec.labels.append(edge_match.group(0))
+
+    # “2025年和2026年5月”里，2025 后面没有月份，单独展开成整年。
+    if len(years) > 1 and has_month_expression:
+        for match in _YEAR.finditer(cleaned):
+            tail = cleaned[match.end():]
+            if re.match(r"\s*(?:的)?\s*(?:%s)\s*月" % _NUM, tail) or re.match(r"\s*[-/]\s*\d{1,2}", tail):
+                continue
+            item = int(match.group(1))
+            window = (date(item, 1, 1).isoformat(), date(item, 12, 31).isoformat())
+            if window not in windows:
+                windows.append(window)
+                spec.labels.append("%d年" % item)
 
     # 先吃“6月18日至20日”这类范围，再处理孤立日期；
     # 否则 6月18日 会先被当成单日抠掉，后面的“至20日”就丢了。
@@ -155,6 +200,19 @@ def parse_time(text: str, today: date) -> TimeSpec:
             covered_months=_covered_months(windows),
         )
     )
+
+    # “2025年5月以后”“5月到现在”按从该月到今天的区间处理。
+    direction_match = _DIRECTIONAL.search(cleaned)
+    if direction_match:
+        direction_year = int(direction_match.group(1)) if direction_match.group(1) else (year or today.year)
+        direction_month = cn_number(direction_match.group(2))
+        if direction_month and 1 <= direction_month <= 12:
+            start = date(direction_year, direction_month, 1)
+            if start <= today:
+                exact_month = month_window(direction_year, direction_month)
+                windows = [window for window in windows if window != exact_month]
+                windows.append((start.isoformat(), today.isoformat()))
+                spec.labels.append(direction_match.group(0))
 
     windows.extend(_relative_windows(cleaned, today, spec, bool(windows)))
 
@@ -249,6 +307,9 @@ def _relative_windows(cleaned: str, today: date, spec: TimeSpec, has_windows: bo
     windows: list[tuple[str, str]] = []
     for word, offset in RELATIVE_FUTURE.items():
         if word in cleaned:
+            if word in ("以后", "之后") and (_MONTH.search(cleaned) or _YEAR.search(cleaned)):
+                # “5月以后”不是“从明天起”，交给方向性区间处理。
+                continue
             # 未来的问题落在数据区间之外，交给上层如实拒答。
             start = today + timedelta(days=1)
             windows.append((start.isoformat(), (today + timedelta(days=offset)).isoformat()))
@@ -335,9 +396,14 @@ def _month_and_day_windows(
             day = date(year, 6, 18)
             spec.labels.append("618")
             return [(day.isoformat(), day.isoformat())]
-        for match in _DAY.finditer(cleaned):
-            # “8 号那天”这种只说日、不说月的写法，留给追问继承月份。
-            _ = match
+        if not windows:
+            # 只写“5号”时，直接检索没有上一轮月份可继承，按当前月份补全。
+            for match in _DAY.finditer(cleaned):
+                day_number = cn_number(match.group(1))
+                if day_number and 1 <= day_number <= 31:
+                    point = _clamp_day(year, today.month, day_number)
+                    windows.append((point.isoformat(), point.isoformat()))
+                    spec.labels.append(match.group(0))
         return windows
 
     for position, month in months:

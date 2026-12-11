@@ -309,6 +309,47 @@ def test_day_range_is_not_expanded_to_whole_month():
     assert spec.as_of == date(2026, 6, 20)
 
 
+def test_year_edges_and_quarters_are_not_whole_years():
+    today = date(2026, 9, 1)
+
+    assert parse_time("2025年初的退款政策", today).as_of == date(2025, 1, 1)
+    assert parse_time("2025年底的退款政策", today).as_of == date(2025, 12, 31)
+    assert parse_time("2025年中的退款政策", today).as_of == date(2025, 7, 1)
+
+    first_quarter = parse_time("2025年第一季度的退款政策", today)
+    assert first_quarter.windows == [("2025-01-01", "2025-03-31")]
+
+    fourth_quarter = parse_time("2025年Q4的退款政策", today)
+    assert fourth_quarter.windows == [("2025-10-01", "2025-12-31")]
+
+
+def test_day_only_uses_current_month():
+    spec = parse_time("5号的退款政策", date(2026, 9, 10))
+
+    assert spec.windows == [("2026-09-05", "2026-09-05")]
+    assert spec.as_of == date(2026, 9, 5)
+
+
+def test_directional_month_runs_until_today():
+    today = date(2026, 9, 1)
+
+    after = parse_time("2025年5月以后的退款政策", today)
+    assert after.windows == [("2025-05-01", "2026-09-01")]
+    assert after.as_of == today
+    assert after.future is False
+
+    since = parse_time("5月到现在的退款政策", today)
+    assert since.windows == [("2026-05-01", "2026-09-01")]
+    assert since.as_of == today
+
+
+def test_standalone_year_with_month_is_kept():
+    spec = parse_time("2025年和2026年5月的退款政策", date(2026, 9, 1))
+
+    assert ("2025-01-01", "2025-12-31") in spec.windows
+    assert ("2026-05-01", "2026-05-31") in spec.windows
+
+
 def test_cross_year_ranges_use_the_end_year():
     today = date(2026, 9, 1)
 
