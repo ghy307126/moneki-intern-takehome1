@@ -350,6 +350,23 @@ def test_standalone_year_with_month_is_kept():
     assert ("2026-05-01", "2026-05-31") in spec.windows
 
 
+def test_backward_month_and_forward_year_direction():
+    today = date(2026, 9, 1)
+
+    before = parse_time("2025年5月以前的退款政策", today)
+    assert before.windows == [("2025-01-01", "2025-04-30")]
+    assert before.as_of == date(2025, 4, 30)
+
+    before_no_year = parse_time("5月以前的退款政策", today)
+    assert before_no_year.windows == [("2026-01-01", "2026-04-30")]
+    assert before_no_year.as_of == date(2026, 4, 30)
+
+    after = parse_time("2025年以后的退款政策", today)
+    assert after.windows == [("2025-01-01", "2026-09-01")]
+    assert after.as_of == today
+    assert after.future is False
+
+
 def test_cross_year_ranges_use_the_end_year():
     today = date(2026, 9, 1)
 

@@ -35,6 +35,10 @@ _YEAR_EDGE = re.compile(r"(?:(20\d{2})\s*年)?\s*(年初|年底|年末|年中)")
 _DIRECTIONAL = re.compile(
     r"(?:(20\d{2})\s*年)?\s*(%s)\s*月\s*(?:以后|之后|起|开始|以来|到现在|至今)" % _NUM
 )
+_MONTH_BEFORE = re.compile(
+    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月\s*(?:以前|之前)" % _NUM
+)
+_YEAR_AFTER = re.compile(r"(20\d{2})\s*年\s*(?:以后|之后|起|开始|以来)")
 
 RELATIVE_WHOLE = ("最近", "近期", "这段时间", "整体", "总体", "目前为止", "至今", "累计", "全部时间")
 #: 指向未来的说法：数据区间之外，只能如实说没有数据。
@@ -126,6 +130,8 @@ def parse_time(text: str, today: date) -> TimeSpec:
             _QUARTER,
             _YEAR_EDGE,
             _DIRECTIONAL,
+            _MONTH_BEFORE,
+            _YEAR_AFTER,
         )
     )
     if len(years) > 1 and not has_month_expression:
@@ -213,6 +219,32 @@ def parse_time(text: str, today: date) -> TimeSpec:
                 windows = [window for window in windows if window != exact_month]
                 windows.append((start.isoformat(), today.isoformat()))
                 spec.labels.append(direction_match.group(0))
+
+    # “2025年5月以前”是本年 1 月 1 日到 4 月 30 日。
+    before_match = _MONTH_BEFORE.search(cleaned)
+    if before_match:
+        before_year = int(before_match.group(1)) if before_match.group(1) else (year or today.year)
+        before_month = cn_number(before_match.group(2))
+        if before_month and 1 <= before_month <= 12:
+            start = date(before_year, 1, 1)
+            end = date(before_year, before_month, 1) - timedelta(days=1)
+            end = min(end, today)
+            if start <= end:
+                exact_month = month_window(before_year, before_month)
+                windows = [window for window in windows if window != exact_month]
+                windows.append((start.isoformat(), end.isoformat()))
+                spec.labels.append(before_match.group(0))
+
+    # “2025年以后”是从 2025 年 1 月 1 日到今天。
+    year_after_match = _YEAR_AFTER.search(cleaned)
+    if year_after_match:
+        after_year = int(year_after_match.group(1))
+        start = date(after_year, 1, 1)
+        if start <= today:
+            full_year = (start.isoformat(), date(after_year, 12, 31).isoformat())
+            windows = [window for window in windows if window != full_year]
+            windows.append((start.isoformat(), today.isoformat()))
+            spec.labels.append(year_after_match.group(0))
 
     windows.extend(_relative_windows(cleaned, today, spec, bool(windows)))
 
