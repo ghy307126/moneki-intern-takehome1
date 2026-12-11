@@ -322,6 +322,9 @@ def test_year_edges_and_quarters_are_not_whole_years():
     fourth_quarter = parse_time("2025年Q4的退款政策", today)
     assert fourth_quarter.windows == [("2025-10-01", "2025-12-31")]
 
+    assert parse_time("2025年前半年的退款政策", today).as_of == date(2025, 6, 30)
+    assert parse_time("2025年后半年的退款政策", today).as_of == date(2025, 12, 31)
+
 
 def test_day_only_uses_current_month():
     spec = parse_time("5号的退款政策", date(2026, 9, 10))

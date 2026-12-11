@@ -16,7 +16,7 @@ _MONTH = re.compile(r"(%s)\s*月(?:份)?" % _NUM)
 _YEAR = re.compile(r"(20\d{2})\s*年")
 _FULL_DATE = re.compile(r"(20\d{2})[-/年]\s*(\d{1,2})[-/月]\s*(\d{1,2})\s*[日号]?")
 _DASH_MONTH = re.compile(r"(20\d{2})\s*[-/]\s*(\d{1,2})(?!\s*[-/]\s*\d)")
-_HALF_YEAR = re.compile(r"(上|下)半年")
+_HALF_YEAR = re.compile(r"(上|下|前|后)半年")
 _DAY = re.compile(r"(%s)\s*[日号]" % _NUM)
 _WEEK = re.compile(r"第\s*(%s)\s*周" % _NUM)
 _RANGE = r"(?:到|至|~|～|-|—|–)"
@@ -381,7 +381,7 @@ def _relative_windows(cleaned: str, today: date, spec: TimeSpec, has_windows: bo
 def _half_year_windows(cleaned: str, year: int, spec: TimeSpec) -> list[tuple[str, str]]:
     windows: list[tuple[str, str]] = []
     for match in _HALF_YEAR.finditer(cleaned):
-        if match.group(1) == "上":
+        if match.group(1) in ("上", "前"):
             start, end = date(year, 1, 1), date(year, 6, 30)
         else:
             start, end = date(year, 7, 1), date(year, 12, 31)
