@@ -311,13 +311,17 @@ class Retriever:
             # “2026年5月的时候”“今年7月”问的是当时有效的那一版：
             # 把判定时点挪到那段时间的最后一天，而不是永远用今天。
             dated = bool(spec.windows) and spec.as_of is not None and spec.as_of < self.today
-            if not dated and not spec.windows and spec.year and spec.year < self.today.year:
+            if as_of is None and spec.current_only:
+                # “最近3个月”“本季度”问的是当下的规定，不用区间内的旧版本判定。
+                as_of = self.today
+                dated = False
+            elif not dated and not spec.windows and spec.year and spec.year < self.today.year:
                 # 只说了“2025年”时没有窗口，按那一年最后一天判定版本。
                 as_of = date(spec.year, 12, 31)
                 dated = True
             else:
                 as_of = spec.as_of if dated else self.today
-            if spec.windows:
+            if spec.windows and not spec.current_only:
                 # 一个历史区间里只要换过版，就把换版前后都当作判定点：
                 # 问“6月”但版本在 6 月 15 日切换时，6 月 14 日和 15 日各自有效的版本都保留。
                 point_set: set[date] = set()

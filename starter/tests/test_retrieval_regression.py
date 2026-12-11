@@ -645,6 +645,40 @@ def test_year_to_now_and_month_day_direction():
     assert parse_time("年初以来的退款政策", today).windows == [("2026-01-01", "2026-09-01")]
 
 
+def test_relative_pre_year_quarter_and_narrowing():
+    today = date(2026, 9, 1)
+
+    assert parse_time("前年上半年的退款政策", today).windows == [("2024-01-01", "2024-06-30")]
+    assert parse_time("前年下半年退款政策", today).windows == [("2024-07-01", "2024-12-31")]
+    assert parse_time("前年年底的退款政策", today).windows == [("2024-12-31", "2024-12-31")]
+    assert parse_time("上上季度的退款政策", today).windows == [("2026-01-01", "2026-03-31")]
+    assert parse_time("下个季度的退款政策", today).future is True
+    assert parse_time("本月上旬的退款政策", today).windows == [("2026-09-01", "2026-09-10")]
+    assert parse_time("上个月下旬的退款政策", today).windows == [("2026-08-21", "2026-08-31")]
+    assert parse_time("上个月底的退款政策", today).windows == [("2026-08-31", "2026-08-31")]
+    assert parse_time("本季度末的退款政策", today).windows == [("2026-09-30", "2026-09-30")]
+
+
+def test_iso_and_edge_month_ranges():
+    today = date(2026, 9, 1)
+
+    assert parse_time("2025-05-01到2025-06-01的退款政策", today).windows == [("2025-05-01", "2025-06-01")]
+    assert parse_time("2025年5月到6月底的退款政策", today).windows == [("2025-05-01", "2025-06-30")]
+    assert parse_time("2025年5月初到6月底的退款政策", today).windows == [("2025-05-01", "2025-06-30")]
+    assert parse_time("2025年5月上旬到6月中旬的退款政策", today).windows == [("2025-05-01", "2025-06-20")]
+    assert parse_time("2025年12月底到2026年1月初的退款政策", today).windows == [("2025-12-31", "2026-01-01")]
+
+
+def test_bare_after_and_before_are_directional():
+    today = date(2026, 9, 1)
+
+    assert parse_time("5月以后的退款政策", today).windows == [("2026-05-01", "2026-09-01")]
+    assert parse_time("5月后的退款政策", today).windows == [("2026-05-01", "2026-09-01")]
+    assert parse_time("5月前的退款政策", today).windows == [("2026-01-01", "2026-04-30")]
+    assert parse_time("2025年后的退款政策", today).windows == [("2025-01-01", "2026-09-01")]
+    assert parse_time("2025年5月中旬至今的退款政策", today).windows == [("2025-05-11", "2026-09-01")]
+
+
 def test_previous_previous_month_picks_version_then(tmp_path):
     kb = tmp_path / "kb"
     kb.mkdir()
@@ -671,5 +705,13 @@ def test_previous_previous_month_picks_version_then(tmp_path):
     result = retriever.search("上上个月外卖订单的退款期限是多久", top_k=5)
 
     assert result.hits[0].doc_id == "KB-501"
+
+    # 前年年底时这套政策还不存在，不能返回今天有效的 KB-502。
+    before_chain = retriever.search("前年年底的退款政策", top_k=5)
+    assert before_chain.ranked == []
+
+    # “最近3个月”问的是当下的规定，不能把已废止的 KB-501 排在第一。
+    recent = retriever.search("最近3个月的退款政策", top_k=5)
+    assert recent.hits[0].doc_id == "KB-502"
 
 
