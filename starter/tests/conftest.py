@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -18,11 +17,23 @@ sys.path.insert(0, str(ROOT))
 FAKE_TEXT = "退款政策 v2 > 三、时限：外卖订单在订单送达后 24 小时内可以申请退款。"
 
 
+@pytest.fixture(scope="session")
+def var_dir(tmp_path_factory):
+    """整个会话共用一个临时 var 目录。
+
+    `server` 里的 Service 是单例，只有第一次建实例时的 VAR_DIR 生效；
+    每个用例都换目录既没用，又会逼着每个用例重建一次索引。
+    """
+    return tmp_path_factory.mktemp("var")
+
+
 @pytest.fixture()
-def client(tmp_path_factory):
-    os.environ["VAR_DIR"] = str(tmp_path_factory.mktemp("var"))
+def client(monkeypatch, var_dir):
+    # 用 monkeypatch 设环境变量：用例结束后自动还原，
+    # 不会把开发者本机的 LLM 配置在这个会话里永久摘掉。
+    monkeypatch.setenv("VAR_DIR", str(var_dir))
     for key in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"):
-        os.environ.pop(key, None)
+        monkeypatch.delenv(key, raising=False)
 
     from fastapi.testclient import TestClient
 
