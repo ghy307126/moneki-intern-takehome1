@@ -701,6 +701,33 @@ def test_edge_before_and_short_range_end_day():
     assert parse_time("2025年5月到6月15日的退款政策", today).windows == [("2025-05-01", "2025-06-15")]
 
 
+def test_short_dates_year_edge_ranges_and_bare_edges():
+    today = date(2026, 9, 1)
+
+    # 省略年份的短日期按今年算。
+    assert parse_time("5/31的退款政策", today).windows == [("2026-05-31", "2026-05-31")]
+    assert parse_time("05-31的退款政策", today).windows == [("2026-05-31", "2026-05-31")]
+
+    # 年度节点区间不再被拆成整年 + 孤立节点。
+    assert parse_time("2025年底到2026年初的退款政策", today).windows == [
+        ("2025-12-31", "2026-01-01")
+    ]
+    assert parse_time("2025年初到2026年3月的退款政策", today).windows == [
+        ("2025-01-01", "2026-03-31")
+    ]
+
+    # “到今天”与“至今”一样，是一个连续区间，不再补一个今天的点。
+    assert parse_time("2026年5月31日到今天的退款政策", today).windows == [
+        ("2026-05-31", "2026-09-01")
+    ]
+
+    # 没有月份时，“月底/月初/第2周”默认指本月。
+    assert parse_time("月底的退款政策", today).windows == [("2026-09-30", "2026-09-30")]
+    assert parse_time("月初的退款政策", today).windows == [("2026-09-01", "2026-09-01")]
+    assert parse_time("本月第2周的退款政策", today).windows == [("2026-09-08", "2026-09-14")]
+    assert parse_time("第2周的退款政策", today).windows == [("2026-09-08", "2026-09-14")]
+
+
 def test_relative_days_are_single_day_windows():
     today = date(2026, 9, 1)
 
