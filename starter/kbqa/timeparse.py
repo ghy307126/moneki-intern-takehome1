@@ -23,11 +23,11 @@ _RANGE = r"(?:到|至|~|～|-|—|–)"
 
 #: 成段的说法。先匹配这些，匹配到的片段从文本里抠掉，避免被当成两个孤立日期。
 _DATE_RANGE = re.compile(
-    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月\s*(%s)\s*[日号]?\s*%s\s*(?:(?:20\d{2})\s*年)?\s*(?:(%s)\s*月)?\s*(%s)\s*[日号]"
+    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月\s*(%s)\s*[日号]?\s*%s\s*(?:(20\d{2})\s*年)?\s*(?:(%s)\s*月)?\s*(%s)\s*[日号]"
     % (_NUM, _NUM, _RANGE, _NUM, _NUM)
 )
 _MONTH_RANGE = re.compile(
-    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?\s*%s\s*(?:(?:20\d{2})\s*年)?\s*(%s)\s*月(?:份)?" % (_NUM, _RANGE, _NUM)
+    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?\s*%s\s*(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?" % (_NUM, _RANGE, _NUM)
 )
 _DAY_RANGE = re.compile(r"(%s)\s*[日号]\s*%s\s*(%s)\s*[日号]" % (_NUM, _RANGE, _NUM))
 
@@ -200,24 +200,29 @@ def _ranges(cleaned: str, year: int, spec: TimeSpec) -> tuple[str, list[tuple[st
         y = int(match.group(1)) if match.group(1) else year
         month = cn_number(match.group(2))
         day = cn_number(match.group(3))
-        end_month = cn_number(match.group(4)) if match.group(4) else month
-        end_day = cn_number(match.group(5))
+        end_y = int(match.group(4)) if match.group(4) else y
+        end_month = cn_number(match.group(5)) if match.group(5) else month
+        end_day = cn_number(match.group(6))
         if not (month and day and end_month and end_day):
             return None
         if not (1 <= month <= 12 and 1 <= end_month <= 12):
             return None
+        if match.group(4) is None and end_month < month:
+            end_y = y + 1
         start = _clamp_day(y, month, day)
-        end = _clamp_day(y, end_month, end_day)
+        end = _clamp_day(end_y, end_month, end_day)
         return (min(start, end).isoformat(), max(start, end).isoformat())
 
     def month_range(match):
         y = int(match.group(1)) if match.group(1) else year
-        first, last = cn_number(match.group(2)), cn_number(match.group(3))
+        first = cn_number(match.group(2))
+        end_y = int(match.group(3)) if match.group(3) else y
+        last = cn_number(match.group(4))
         if not (first and last and 1 <= first <= 12 and 1 <= last <= 12):
             return None
-        if last < first:
-            return None
-        return (month_window(y, first)[0], month_window(y, last)[1])
+        if match.group(3) is None and last < first:
+            end_y = y + 1
+        return (month_window(y, first)[0], month_window(end_y, last)[1])
 
     def day_range(match):
         # 月份从同一句里最近的“X 月”取；“S03 6 月”这种前面粘着编号的写法不能连着数字一起吃。
