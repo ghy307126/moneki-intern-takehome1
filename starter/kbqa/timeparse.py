@@ -38,6 +38,16 @@ _DATE_RANGE = re.compile(
     r"(?:(20\d{2})\s*年)?\s*(%s)\s*月\s*(%s)\s*[日号]?\s*%s\s*(?:(20\d{2})\s*年)?\s*(?:(%s)\s*月)?\s*(%s)\s*[日号]"
     % (_NUM, _NUM, _RANGE, _NUM, _NUM)
 )
+#: “2026年5月31日到2026年6月”：终点只写到月份，取该月最后一天。
+_DATE_TO_MONTH = re.compile(
+    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月\s*(%s)\s*[日号]\s*%s\s*(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?(?!\s*\d)"
+    % (_NUM, _NUM, _RANGE, _NUM)
+)
+#: “5-6月”“1至3月”：起始月份省略了“月”，年份可写可不写。
+_MONTH_RANGE_BARE = re.compile(
+    r"(?<![A-Za-z\d])(?:(20\d{2})\s*年)?\s*(%s)\s*[-~～—–至到]\s*(%s)\s*月(?:份)?"
+    % (_NUM, _NUM)
+)
 _MONTH_RANGE = re.compile(
     r"(?:(20\d{2})\s*年|(今年|去年|前年))?\s*(%s)\s*月(?:份)?\s*%s\s*(?:(20\d{2})\s*年|(今年|去年|前年))?\s*(%s)\s*月(?:份)?(?:\s*(%s)\s*[日号])?" % (_NUM, _RANGE, _NUM, _NUM)
 )
@@ -702,7 +712,43 @@ def _ranges(cleaned: str, year: int, today: date, spec: TimeSpec) -> tuple[str, 
             end_y = y + 1
         start = _clamp_day(y, month, day)
         end = _clamp_day(end_y, end_month, end_day)
+        if (
+            match.group(1) is None
+            and match.group(4) is None
+            and (end_month, end_day) < (month, day)
+            and end > today
+        ):
+            # 无年份的跨年区间取最近一次，避免落到“今年 12 月到明年 1 月”。
+            start = _clamp_day(start.year - 1, start.month, start.day)
+            end = _clamp_day(end.year - 1, end.month, end.day)
         return (min(start, end).isoformat(), max(start, end).isoformat())
+
+    def date_to_month(match):
+        # 终点只写月份时，取该月最后一天；“5月31日到6月”是连续区间。
+        y = int(match.group(1)) if match.group(1) else year
+        month, day = cn_number(match.group(2)), cn_number(match.group(3))
+        end_month = cn_number(match.group(5))
+        if not (month and day and end_month):
+            return None
+        if not (1 <= month <= 12 and 1 <= day <= 31 and 1 <= end_month <= 12):
+            return None
+        end_year = int(match.group(4)) if match.group(4) else y
+        if match.group(4) is None and end_month < month:
+            end_year += 1
+        start = _clamp_day(y, month, day)
+        return (start.isoformat(), month_window(end_year, end_month)[1])
+
+    def bare_month_range(match):
+        # “5-6月”“1至3月”：起始月份省略了“月”；跨月时终点顺延一年。
+        y = int(match.group(1)) if match.group(1) else year
+        first, last = cn_number(match.group(2)), cn_number(match.group(3))
+        if not (first and last and 1 <= first <= 12 and 1 <= last <= 12):
+            return None
+        end_year = y + 1 if last < first else y
+        if match.group(1) is None and month_window(y, first)[0] > today.isoformat():
+            # 没写年份又整体落在未来时，取最近一次，例如九月问“12-1月”。
+            y, end_year = y - 1, end_year - 1
+        return (month_window(y, first)[0], month_window(end_year, last)[1])
 
     def month_range(match):
         start_token = match.group(1) or match.group(2)
@@ -723,6 +769,13 @@ def _ranges(cleaned: str, year: int, today: date, spec: TimeSpec) -> tuple[str, 
             return None
         if match.group(4) is None and match.group(5) is None and last < first:
             end_y = y + 1
+        if (
+            match.group(1) is None and match.group(2) is None
+            and match.group(4) is None and match.group(5) is None
+            and month_window(y, first)[0] > today.isoformat()
+        ):
+            # 没写年份又整体落在未来时，取最近一次。
+            y, end_y = y - 1, end_y - 1
         end_day = cn_number(match.group(7)) if match.group(7) else None
         end = month_window(end_y, last)[1]
         if end_day:
@@ -811,11 +864,13 @@ def _ranges(cleaned: str, year: int, today: date, spec: TimeSpec) -> tuple[str, 
         return (min(start, end).isoformat(), max(start, end).isoformat())
 
     take(_DATE_RANGE, date_range)
+    take(_DATE_TO_MONTH, date_to_month)
     take(_DATE_RANGE_ISO, iso_date_range)
     take(_SHORT_DATE, short_date)
     take(_MONTH_RANGE_EDGE_END, lambda match: _month_edge_range(match, True))
     take(_MONTH_RANGE_EDGE_START, lambda match: _month_edge_range(match, False))
     take(_MONTH_RANGE_SHORT, short_month_range)
+    take(_MONTH_RANGE_BARE, bare_month_range)
     take(_MONTH_RANGE, month_range)
     take(_DAY_RANGE, day_range)
     return cleaned, windows
@@ -861,17 +916,22 @@ def _week_window(monday: date) -> tuple[str, str]:
 def _relative_windows(cleaned: str, today: date, spec: TimeSpec, has_windows: bool) -> list[tuple[str, str]]:
     windows: list[tuple[str, str]] = []
     # “昨天/前天/大前天/今天”按天成窗；否则规划层会把它们当成整个数据区间。
+    days: list[date] = []
     for word, offset in (("大前天", 3), ("前天", 2), ("昨天", 1), ("昨日", 1), ("今天", 0), ("今日", 0)):
+        if word == "前天" and "大前天" in cleaned:
+            # “大前天”里包含“前天”，不能重复计入。
+            continue
         if word in cleaned:
-            if offset == 0 and has_windows:
-                # “5月31日到今天”已经由方向性区间处理，不再补一个今天。
-                continue
-            day = today - timedelta(days=offset)
-            windows.append((day.isoformat(), day.isoformat()))
+            days.append(today - timedelta(days=offset))
             spec.labels.append(word)
             if offset == 0:
                 spec.relative_now = True
-            return windows
+    if days:
+        if len(days) == 1 and days[0] == today and has_windows:
+            # “5月31日到今天”已经由方向性区间处理，不再补一个今天。
+            return []
+        # “今天和昨天”这类并列取最小到最大的一天，而不是只留第一个。
+        return [(min(days).isoformat(), max(days).isoformat())]
     # “下下周”比“下周”再往后一周，必须先于“下周”判断。
     if "下下周" in cleaned or "下下个星期" in cleaned:
         start = today + timedelta(days=1)
@@ -1086,7 +1146,12 @@ def _month_and_day_windows(
             day = date(year, 6, 18)
             spec.labels.append("618")
             return [(day.isoformat(), day.isoformat())]
-        if not windows:
+        # 写了“13月”这类非法月份时，不要再把后面的“5日”补成本月 5 日。
+        invalid_month = any(
+            number is not None and not 1 <= number <= 12
+            for number in (cn_number(match.group(1)) for match in _MONTH.finditer(cleaned))
+        )
+        if not windows and not invalid_month:
             # 只写“5号”时，直接检索没有上一轮月份可继承，按当前月份补全。
             for match in _DAY.finditer(cleaned):
                 day_number = cn_number(match.group(1))

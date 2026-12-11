@@ -466,8 +466,11 @@ def test_cross_year_ranges_use_the_end_year():
     months = parse_time("2025年5月到2026年6月的退款政策", today)
     assert months.windows == [("2025-05-01", "2026-06-30")]
 
+    # 无年份的跨年区间取最近一次，避免落到“今年 12 月到明年 1 月”。
     wrapped = parse_time("12月到1月的退款政策", today)
-    assert wrapped.windows == [("2026-12-01", "2027-01-31")]
+    assert wrapped.windows == [("2025-12-01", "2026-01-31")]
+    wrapped_days = parse_time("12月31日到1月1日的退款政策", today)
+    assert wrapped_days.windows == [("2025-12-31", "2026-01-01")]
 
 
 def test_each_month_uses_its_own_year():
@@ -726,6 +729,28 @@ def test_short_dates_year_edge_ranges_and_bare_edges():
     assert parse_time("月初的退款政策", today).windows == [("2026-09-01", "2026-09-01")]
     assert parse_time("本月第2周的退款政策", today).windows == [("2026-09-08", "2026-09-14")]
     assert parse_time("第2周的退款政策", today).windows == [("2026-09-08", "2026-09-14")]
+
+
+def test_month_ranges_without_year_and_range_end_month():
+    today = date(2026, 9, 1)
+
+    # 终点只写月份时取该月最后一天，和起点合成连续区间。
+    assert parse_time("2026年5月31日到2026年6月的退款政策", today).windows == [
+        ("2026-05-31", "2026-06-30")
+    ]
+    assert parse_time("5月31日到6月的退款政策", today).windows == [("2026-05-31", "2026-06-30")]
+
+    # 省略起始“月”的月份区间。
+    assert parse_time("5-6月的退款政策", today).windows == [("2026-05-01", "2026-06-30")]
+    assert parse_time("1至3月的退款政策", today).windows == [("2026-01-01", "2026-03-31")]
+    assert parse_time("2025年5-6月的退款政策", today).windows == [("2025-05-01", "2025-06-30")]
+
+    # 并列的“今天和昨天”合成一个区间，而不是只留第一个。
+    assert parse_time("今天和昨天的退款政策", today).windows == [("2026-08-31", "2026-09-01")]
+    assert parse_time("昨天到今天的退款政策", today).windows == [("2026-08-31", "2026-09-01")]
+
+    # 非法月份不再把后面的“5日”补成本月 5 日。
+    assert parse_time("2026年13月5日的退款政策", today).windows == []
 
 
 def test_relative_days_are_single_day_windows():
