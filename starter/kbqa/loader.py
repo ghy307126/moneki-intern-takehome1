@@ -318,6 +318,38 @@ def load_knowledge_base(kb_dir: Path) -> tuple[list[Document], list[str]]:
     # 文件头编号写错时，其他文档可能仍按错编号写 superseded_by。
     # 只要这个错编号没有对应真实文档，就把它映射回文件名编号，保住版本链。
     known = {document.doc_id for document in documents}
+    conflicts = {
+        document.declared_id: document.doc_id
+        for document in documents
+        if document.declared_id
+        and document.declared_id != document.doc_id
+        and document.declared_id in known
+    }
+    if conflicts:
+        # 错编号和另一篇真实文档撞号时，无法安全判断 superseded_by 到底指谁；
+        # 按契约保留真实文档编号，并把冲突写进 warning，避免静默改错引用。
+        for document in documents:
+            if document.declared_id in conflicts:
+                warnings.append(
+                    "%s：文件头 doc_id=%s 与真实文档 %s 冲突，以文件名编号 %s 为准"
+                    % (
+                        document.path.name,
+                        document.declared_id,
+                        document.declared_id,
+                        document.doc_id,
+                    )
+                )
+            if document.superseded_by in conflicts:
+                warnings.append(
+                    "%s：superseded_by=%s 存在歧义（真实文档 %s 与文件头错编号 %s），"
+                    "按契约保留真实文档"
+                    % (
+                        document.path.name,
+                        document.superseded_by,
+                        document.superseded_by,
+                        conflicts[document.superseded_by],
+                    )
+                )
     id_map = {
         document.declared_id: document.doc_id
         for document in documents

@@ -377,6 +377,56 @@ def test_backward_month_and_forward_year_direction():
     assert year_before.as_of == date(2024, 12, 31)
 
 
+def test_month_switch_coverage_prefers_the_longer_active_version(tmp_path):
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-700_退款政策v1.md").write_text(
+        "---\ndoc_id: KB-700\ntitle: 退款政策 v1\ntype: 政策\nstatus: 已废止\n"
+        "effective_from: 2025-01-01\nsuperseded_by: KB-701\n---\n\n"
+        "# 退款政策 v1\n\n外卖订单在送达后 24 小时内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-701_退款政策v2.md").write_text(
+        "---\ndoc_id: KB-701\ntitle: 退款政策 v2\ntype: 政策\nstatus: 现行\n"
+        "effective_from: 2026-06-20\n---\n\n"
+        "# 退款政策 v2\n\n外卖订单在送达后 24 小时内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    retriever = Retriever(build_index(kb), date(2026, 9, 1))
+    spec = parse_time("2026年6月的退款政策", date(2026, 9, 1))
+    coverage = retriever._coverage_factors(spec.windows)
+
+    assert coverage["KB-700"] > coverage["KB-701"]
+    result = retriever.search("2026年6月的退款政策", top_k=5)
+    assert result.hits[0].doc_id == "KB-700"
+    assert {"KB-700", "KB-701"} <= {hit.doc_id for hit in result.ranked}
+
+
+def test_doc_id_collision_is_reported_and_keeps_real_reference(tmp_path):
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-047_真实通知.md").write_text(
+        "---\ndoc_id: KB-047\ntitle: 真实通知\n---\n\n# 真实通知\n\n这是真实的 KB-047。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-074_退款通知.md").write_text(
+        "---\ndoc_id: KB-047\ntitle: 退款通知\n---\n\n# 退款通知\n\n这是文件名 KB-074、文件头写错的通知。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-075_引用方.md").write_text(
+        "---\ndoc_id: KB-075\ntitle: 引用方\nsuperseded_by: KB-047\n---\n\n# 引用方\n\n引用了 KB-047。\n",
+        encoding="utf-8",
+    )
+
+    documents, warnings = load_knowledge_base(kb)
+    by_id = {document.doc_id: document for document in documents}
+
+    assert set(by_id) == {"KB-047", "KB-074", "KB-075"}
+    assert by_id["KB-074"].declared_id == "KB-047"
+    assert by_id["KB-075"].superseded_by == "KB-047"
+    assert any("存在歧义" in warning for warning in warnings)
+
+
 def test_cross_year_ranges_use_the_end_year():
     today = date(2026, 9, 1)
 

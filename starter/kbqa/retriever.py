@@ -237,6 +237,28 @@ class Retriever:
         retired = any(word in status for word in ("废止", "作废", "失效"))
         return 1.6 if meta.get("superseded_by") or retired else 0.8
 
+    def _coverage_factors(self, windows: list[tuple[str, str]]) -> dict[str, float]:
+        """区间内换版时，按版本实际覆盖的天数排序，而不是一律偏向月末版本。"""
+        total_days = 0
+        active_days: dict[str, int] = {}
+        for start, end in windows:
+            first = date.fromisoformat(start)
+            last = min(date.fromisoformat(end), self.today)
+            if first > last:
+                continue
+            total_days += (last - first).days + 1
+            for doc_id in self._in_chain:
+                meta = self.index.docs_meta.get(doc_id, {})
+                starts = meta.get("effective_from")
+                begin = max(first, date.fromisoformat(starts)) if starts else first
+                ends = self._effective_to.get(doc_id)
+                finish = min(last, date.fromisoformat(ends) - timedelta(days=1)) if ends else last
+                if begin <= finish:
+                    active_days[doc_id] = active_days.get(doc_id, 0) + (finish - begin).days + 1
+        if not total_days:
+            return {}
+        return {doc_id: days / total_days for doc_id, days in active_days.items()}
+
     def _store_concepts(self, query: str) -> list[str]:
         found = []
         for code in re.findall(r"\bs\d{2}\b", query.lower()):
@@ -351,12 +373,19 @@ class Retriever:
         query_tokens = set(tokenize(query))
         phrase_windows = self._phrase_windows(query)
         money_question = "money" in focus_kinds(query)
+        coverage = (
+            self._coverage_factors(spec.windows)
+            if spec and spec.windows and len(as_of_points) > 1
+            else {}
+        )
         adjusted: list[tuple[float, int]] = []
         for position, score in scores.items():
             doc_id = self.index.chunks[position].doc_id
             total = score + DOC_PRIOR * best_of_doc.get(doc_id, 0.0)
             total *= self._multiplier(doc_id, as_of, store_id, year, window, numeric)
             total *= self._history_factor(doc_id, historical)
+            if doc_id in coverage:
+                total *= max(0.2, coverage[doc_id])
             title_hits = self._title_tokens.get(doc_id, set()) & query_tokens
             if title_hits:
                 total += TITLE_FIELD_WEIGHT * sum(self.index.idf(token) for token in title_hits)
