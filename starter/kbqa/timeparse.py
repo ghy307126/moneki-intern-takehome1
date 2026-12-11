@@ -805,6 +805,15 @@ def _week_window(monday: date) -> tuple[str, str]:
 
 def _relative_windows(cleaned: str, today: date, spec: TimeSpec, has_windows: bool) -> list[tuple[str, str]]:
     windows: list[tuple[str, str]] = []
+    # “昨天/前天/大前天/今天”按天成窗；否则规划层会把它们当成整个数据区间。
+    for word, offset in (("大前天", 3), ("前天", 2), ("昨天", 1), ("昨日", 1), ("今天", 0), ("今日", 0)):
+        if word in cleaned:
+            day = today - timedelta(days=offset)
+            windows.append((day.isoformat(), day.isoformat()))
+            spec.labels.append(word)
+            if offset == 0:
+                spec.relative_now = True
+            return windows
     # “下下周”比“下周”再往后一周，必须先于“下周”判断。
     if "下下周" in cleaned or "下下个星期" in cleaned:
         start = today + timedelta(days=1)
