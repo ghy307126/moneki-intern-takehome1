@@ -63,11 +63,14 @@ _MONTH_BEFORE = re.compile(
     r"(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?\s*(?:以前|之前|前(?!半年|\d))" % _NUM
 )
 _YEAR_AFTER = re.compile(
-    r"(20\d{2})\s*年\s*(?:以后|之后|起|开始|以来|至今|到现在为止|到现在|后(?!半年|\d))"
+    r"(?:(20\d{2})\s*年|(今年|去年|前年))\s*"
+    r"(?:以后|之后|起|开始|以来|至今|到现在为止|到现在|后(?!半年|\d))"
 )
-_YEAR_BEFORE = re.compile(r"(20\d{2})\s*年\s*(?:以前|之前|前(?!半年|\d))")
+_YEAR_BEFORE = re.compile(
+    r"(?:(20\d{2})\s*年|(今年|去年|前年))\s*(?:以前|之前|前(?!半年|\d))"
+)
 _YEAR_FIRST_MONTHS = re.compile(
-    r"(20\d{2})\s*年\s*前\s*(\d{1,2}|[一二两三四五六七八九十]+)\s*个?月"
+    r"(?:(20\d{2})\s*年|(今年|去年|前年))\s*前\s*(\d{1,2}|[一二两三四五六七八九十]+)\s*个?月"
 )
 #: “5月1日以后”“5月1日以前”：精确到日之后的方向性区间。
 _MONTH_DAY_AFTER = re.compile(
@@ -83,7 +86,7 @@ _MONTH_EDGE_AFTER = re.compile(
 )
 #: “2025年底至今”“年初以来”：从该年度节点到今天。
 _YEAR_EDGE_AFTER = re.compile(
-    r"(?:(20\d{2})\s*年)?\s*(年初|年底|年末|年中)\s*"
+    r"(?:(20\d{2})\s*年|(今年|去年|前年))?\s*(年初|年底|年末|年中)\s*"
     r"(?:以后|之后|起|开始|以来|至今|到现在)"
 )
 #: “最近3个月”“过去30天”“近两年”：以今天为终点往回数。
@@ -94,6 +97,8 @@ _RECENT_HALF = re.compile(r"(?:最近|近期|近|过去)\s*半年")
 
 _QUARTER_THIS = ("本季度", "这个季度", "本季")
 _QUARTER_LAST = ("上个季度", "上季度", "上一季度", "上季")
+#: 相对年份 -> 距今天几年。
+_RELATIVE_YEAR = {"今年": 0, "去年": 1, "前年": 2}
 
 RELATIVE_WHOLE = ("最近", "近期", "这段时间", "整体", "总体", "目前为止", "至今", "累计", "全部时间")
 #: 指向未来的说法：数据区间之外，只能如实说没有数据。
@@ -200,6 +205,10 @@ def parse_time(text: str, today: date) -> TimeSpec:
 
     # “2025年和2026年”这种多个纯年份，各自展开成整年；有月份/范围时交给后面的解析器。
     years = sorted({int(match.group(1)) for match in _YEAR.finditer(cleaned)})
+    relative_years = sorted(
+        {today.year - offset for word, offset in _RELATIVE_YEAR.items() if word in cleaned}
+    )
+    all_years = sorted(set(years) | set(relative_years))
     has_month_expression = any(
         pattern.search(cleaned)
         for pattern in (
@@ -222,13 +231,13 @@ def parse_time(text: str, today: date) -> TimeSpec:
     first_months_match = _YEAR_FIRST_MONTHS.search(cleaned)
     year_before_match = _YEAR_BEFORE.search(cleaned)
     year_after_match = _YEAR_AFTER.search(cleaned)
-    if len(years) > 1 and not has_month_expression:
-        for item in years:
+    if len(all_years) > 1 and not has_month_expression:
+        for item in all_years:
             windows.append((date(item, 1, 1).isoformat(), date(item, 12, 31).isoformat()))
             spec.labels.append("%d年" % item)
-    elif len(years) == 1 and not has_month_expression:
+    elif len(all_years) == 1 and not has_month_expression:
         # 单个年份也展开成整年，这样年中换版时两版都能进入候选。
-        item = years[0]
+        item = all_years[0]
         windows.append((date(item, 1, 1).isoformat(), date(item, 12, 31).isoformat()))
         spec.labels.append("%d年" % item)
 
@@ -259,8 +268,12 @@ def parse_time(text: str, today: date) -> TimeSpec:
 
     # “2025年前3个月”是 1 月到 3 月，不是“2024 年以前”。
     if first_months_match:
-        first_year = int(first_months_match.group(1))
-        count = cn_number(first_months_match.group(2))
+        first_year = (
+            int(first_months_match.group(1))
+            if first_months_match.group(1)
+            else today.year - _RELATIVE_YEAR[first_months_match.group(2)]
+        )
+        count = cn_number(first_months_match.group(3))
         if count and 1 <= count <= 12:
             windows.append((date(first_year, 1, 1).isoformat(), month_window(first_year, count)[1]))
             spec.labels.append(first_months_match.group(0))
@@ -306,9 +319,17 @@ def parse_time(text: str, today: date) -> TimeSpec:
     # “2025年底至今”“年初以来”按该年度节点到今天。
     year_edge_after = _YEAR_EDGE_AFTER.search(cleaned)
     if year_edge_after:
-        node_year = int(year_edge_after.group(1)) if year_edge_after.group(1) else (year or today.year)
+        node_year = (
+            int(year_edge_after.group(1))
+            if year_edge_after.group(1)
+            else (
+                today.year - _RELATIVE_YEAR[year_edge_after.group(2)]
+                if year_edge_after.group(2)
+                else (year or today.year)
+            )
+        )
         node_day = {"年初": (1, 1), "年底": (12, 31), "年末": (12, 31), "年中": (7, 1)}[
-            year_edge_after.group(2)
+            year_edge_after.group(3)
         ]
         point = date(node_year, node_day[0], node_day[1])
         exact = (point.isoformat(), point.isoformat())
@@ -396,7 +417,11 @@ def parse_time(text: str, today: date) -> TimeSpec:
     # “2025年以后”是从 2025 年 1 月 1 日到今天。
     year_after_match = _YEAR_AFTER.search(cleaned)
     if year_after_match:
-        after_year = int(year_after_match.group(1))
+        after_year = (
+            int(year_after_match.group(1))
+            if year_after_match.group(1)
+            else today.year - _RELATIVE_YEAR[year_after_match.group(2)]
+        )
         start = date(after_year, 1, 1)
         if start <= today:
             full_year = (start.isoformat(), date(after_year, 12, 31).isoformat())
@@ -408,7 +433,11 @@ def parse_time(text: str, today: date) -> TimeSpec:
     # “2025年以前”按 2024 年整年判定，as_of 落在 2024-12-31。
     year_before_match = _YEAR_BEFORE.search(cleaned)
     if year_before_match and not first_months_match:
-        before_year = int(year_before_match.group(1))
+        before_year = (
+            int(year_before_match.group(1))
+            if year_before_match.group(1)
+            else today.year - _RELATIVE_YEAR[year_before_match.group(2)]
+        )
         start = date(before_year - 1, 1, 1)
         end = min(date(before_year - 1, 12, 31), today)
         if start <= end:
@@ -622,7 +651,15 @@ def _relative_windows(cleaned: str, today: date, spec: TimeSpec, has_windows: bo
             return windows
     for word, offset in RELATIVE_FUTURE.items():
         if word in cleaned:
-            if word in ("以后", "之后") and (_MONTH.search(cleaned) or _YEAR.search(cleaned)):
+            if word in ("以后", "之后") and (
+                _MONTH.search(cleaned)
+                or _YEAR.search(cleaned)
+                or _YEAR_AFTER.search(cleaned)
+                or _DIRECTIONAL.search(cleaned)
+                or _MONTH_DAY_AFTER.search(cleaned)
+                or _MONTH_EDGE_AFTER.search(cleaned)
+                or _YEAR_EDGE_AFTER.search(cleaned)
+            ):
                 # “5月以后”不是“从明天起”，交给方向性区间处理。
                 continue
             # 未来的问题落在数据区间之外，交给上层如实拒答。
