@@ -105,20 +105,36 @@ class Retriever:
         self.today = today
         self._effective_to: dict[str, Optional[str]] = {}
         self._in_chain: set[str] = set()
+        #: 版本链脏数据的告警：循环取代、继任日期早于前任。
+        self.chain_warnings: list[str] = []
         for doc_id, meta in index.docs_meta.items():
             successor = meta.get("superseded_by")
-            if successor and successor in index.docs_meta:
-                successor_meta = index.docs_meta[successor]
-                # 继任文档没写生效日期时，不能把旧版当成永远有效：
-                # 依次退到继任的更新时间、今天，至少保证“现在”只留继任版。
-                end = (
-                    successor_meta.get("effective_from")
-                    or successor_meta.get("updated_at")
-                    or self.today.isoformat()
+            if not successor or successor not in index.docs_meta:
+                continue
+            successor_meta = index.docs_meta[successor]
+            if self._is_cycle(doc_id, successor):
+                self.chain_warnings.append(
+                    "%s 与 %s 构成循环取代，已忽略这条取代关系" % (doc_id, successor)
                 )
-                self._effective_to[doc_id] = end
-                self._in_chain.add(doc_id)
-                self._in_chain.add(successor)
+                continue
+            # 继任文档没写生效日期时，不能把旧版当成永远有效：
+            # 依次退到继任的更新时间、今天，至少保证“现在”只留继任版。
+            end = (
+                successor_meta.get("effective_from")
+                or successor_meta.get("updated_at")
+                or self.today.isoformat()
+            )
+            own_start = meta.get("effective_from")
+            if own_start and successor_meta.get("effective_from") and end < own_start:
+                # 继任比前任更早生效，按字面过滤会让旧版从未生效；忽略这条边。
+                self.chain_warnings.append(
+                    "%s 的生效日期 %s 早于前版 %s 的 %s，已忽略这条取代关系"
+                    % (successor, end, doc_id, own_start)
+                )
+                continue
+            self._effective_to[doc_id] = end
+            self._in_chain.add(doc_id)
+            self._in_chain.add(successor)
         self._title_tokens = {
             doc_id: set(tokenize(meta.get("title") or ""))
             for doc_id, meta in index.docs_meta.items()
@@ -126,6 +142,18 @@ class Retriever:
         self._money_docs = {
             chunk.doc_id for chunk in index.chunks if _MONEY_RE.search(chunk.text)
         }
+
+    def _is_cycle(self, doc_id: str, successor: str) -> bool:
+        """顺着 superseded_by 往下走，能绕回起点就是循环取代。"""
+        seen = {doc_id}
+        current: Optional[str] = successor
+        while current:
+            if current in seen:
+                return True
+            seen.add(current)
+            meta = self.index.docs_meta.get(current)
+            current = meta.get("superseded_by") if meta else None
+        return False
 
     # -- 元数据过滤 -------------------------------------------------------------
 

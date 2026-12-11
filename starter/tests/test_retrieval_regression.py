@@ -792,6 +792,53 @@ def test_successor_without_effective_from_ends_predecessor(tmp_path):
     assert "KB-800" in past_ids
 
 
+def test_cyclic_superseded_chain_is_ignored(tmp_path):
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-810_退款政策v1.md").write_text(
+        "---\ndoc_id: KB-810\ntitle: 退款政策 v1\ntype: 政策\nstatus: 已废止\n"
+        "effective_from: 2025-01-01\nsuperseded_by: KB-811\n---\n\n"
+        "# 退款政策 v1\n\n外卖订单在购买后 7 天内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-811_退款政策v2.md").write_text(
+        "---\ndoc_id: KB-811\ntitle: 退款政策 v2\ntype: 政策\nstatus: 现行\n"
+        "effective_from: 2026-06-01\nsuperseded_by: KB-810\n---\n\n"
+        "# 退款政策 v2\n\n外卖订单在送达后 48 小时内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    retriever = Retriever(build_index(kb), date(2026, 9, 1))
+
+    assert retriever.chain_warnings
+    now_ids = {hit.doc_id for hit in retriever.search("现在的退款政策", top_k=5).ranked}
+    assert now_ids == {"KB-811"}
+    past_ids = {hit.doc_id for hit in retriever.search("2025年6月的退款政策", top_k=5).ranked}
+    assert past_ids == {"KB-810"}
+
+
+def test_successor_earlier_than_predecessor_is_ignored(tmp_path):
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-820_退款政策v1.md").write_text(
+        "---\ndoc_id: KB-820\ntitle: 退款政策 v1\ntype: 政策\nstatus: 现行\n"
+        "effective_from: 2026-06-01\nsuperseded_by: KB-821\n---\n\n"
+        "# 退款政策 v1\n\n外卖订单在购买后 7 天内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-821_退款政策v2.md").write_text(
+        "---\ndoc_id: KB-821\ntitle: 退款政策 v2\ntype: 政策\nstatus: 现行\n"
+        "effective_from: 2025-01-01\n---\n\n"
+        "# 退款政策 v2\n\n外卖订单在送达后 48 小时内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    retriever = Retriever(build_index(kb), date(2026, 9, 1))
+
+    assert retriever.chain_warnings
+    # 日期倒挂的取代关系被忽略，旧版不会因为无效的失效日期而消失。
+    now_ids = {hit.doc_id for hit in retriever.search("现在的退款政策", top_k=5).ranked}
+    assert now_ids == {"KB-820", "KB-821"}
+
+
 def test_previous_previous_month_picks_version_then(tmp_path):
     kb = tmp_path / "kb"
     kb.mkdir()
