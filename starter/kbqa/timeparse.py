@@ -243,11 +243,39 @@ def _expand_short_years(text: str) -> str:
     return _SHORT_YEAR.sub(lambda match: "20%s年" % match.group(1), text)
 
 
+#: 明确写出的“X月Y日/号”，用来在解析前拦掉不存在的日期（如 2 月 30 日）。
+_EXPLICIT_YMD = re.compile(r"(?:(20\d{2})\s*年)?\s*(%s)\s*月\s*(%s)\s*[日号]" % (_NUM, _NUM))
+
+
+def _invalid_explicit_date(text: str) -> Optional[str]:
+    """返回第一个不存在的“X月Y日”原文；都合法时返回 None。
+
+    不存在的日期没有唯一对应的判定时点，和非法月份（13 月）一样按“解析不出时间”处理，
+    不再夹到月末——否则同一个错误输入会出现两套口径。
+    没写年份的“2月29日”按闰年判断为合法，年份交给后续按今年补全。
+    """
+    for match in _EXPLICIT_YMD.finditer(text):
+        month, day = cn_number(match.group(2)), cn_number(match.group(3))
+        if month is None or day is None:
+            continue
+        if not 1 <= month <= 12 or not 1 <= day <= 31:
+            return match.group(0)
+        year = int(match.group(1)) if match.group(1) else 2024
+        if day > monthrange(year, month)[1]:
+            return match.group(0)
+    return None
+
+
 def parse_time(text: str, today: date) -> TimeSpec:
     """把问句里的时间说法解析成闭区间。找不到时间就返回空的 TimeSpec。"""
     spec = TimeSpec()
     # 查询里的空格可能是半角、全角或制表符；先统一去掉，避免“前 年 5 月”被拆开。
     cleaned = _normalise_dates(_expand_short_years(re.sub(r"\s+", "", text)))
+    invalid_date = _invalid_explicit_date(cleaned)
+    if invalid_date:
+        # “2月30日”这种不存在的日期没有对应时点，与“13月”一样返回空窗口。
+        spec.labels.append(invalid_date)
+        return spec
     year_match = _YEAR.search(cleaned)
     year = int(year_match.group(1)) if year_match else None
     if "去年" in cleaned:

@@ -274,20 +274,26 @@ class Retriever:
         return 1.6 if meta.get("superseded_by") or retired else 0.8
 
     def _window_end_factors(self, windows: list[tuple[str, str]]) -> dict[str, float]:
-        """区间内换版时，让“窗口最后一天仍生效”的版本排前面，而不是按覆盖天数。"""
+        """区间内换版时，让“窗口最后一天仍生效”的版本排前面，而不是按覆盖天数。
+
+        一句话里问了多个时段（“5月和6月”）时，每个窗口各自判定：
+        只要在某一个窗口的最后一天仍生效就算命中，不在多个窗口里叠加加权。
+        """
         if not windows:
             return {}
-        last = max(min(date.fromisoformat(end), self.today) for _, end in windows)
+        lasts = {min(date.fromisoformat(end), self.today) for _, end in windows}
         factors: dict[str, float] = {}
         for doc_id in self._in_chain:
             meta = self.index.docs_meta.get(doc_id, {})
             starts = meta.get("effective_from")
-            if starts and date.fromisoformat(starts) > last:
-                continue
             ends = self._effective_to.get(doc_id)
-            if ends and last >= date.fromisoformat(ends):
-                continue
-            factors[doc_id] = 1.3
+            for last in lasts:
+                if starts and date.fromisoformat(starts) > last:
+                    continue
+                if ends and last >= date.fromisoformat(ends):
+                    continue
+                factors[doc_id] = 1.3
+                break
         return factors
 
     def _store_concepts(self, query: str) -> list[str]:

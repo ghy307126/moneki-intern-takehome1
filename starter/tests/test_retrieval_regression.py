@@ -408,6 +408,55 @@ def test_month_switch_prefers_version_effective_on_window_end(tmp_path):
     assert {"KB-700", "KB-701"} <= {hit.doc_id for hit in result.ranked}
 
 
+def test_each_window_keeps_the_version_effective_on_its_own_end(tmp_path):
+    """一句话问两个时段时，每个时段各自保留“窗口末日生效”的版本。"""
+    kb = tmp_path / "kb"
+    kb.mkdir()
+    (kb / "KB-800_退款政策v1.md").write_text(
+        "---\ndoc_id: KB-800\ntitle: 退款政策 v1\ntype: 政策\nstatus: 已废止\n"
+        "effective_from: 2025-01-01\nsuperseded_by: KB-801\n---\n\n"
+        "# 退款政策 v1\n\n外卖订单在送达后 7 天内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-801_退款政策v2.md").write_text(
+        "---\ndoc_id: KB-801\ntitle: 退款政策 v2\ntype: 政策\nstatus: 已废止\n"
+        "effective_from: 2026-05-10\nsuperseded_by: KB-802\n---\n\n"
+        "# 退款政策 v2\n\n外卖订单在送达后 24 小时内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    (kb / "KB-802_退款政策v3.md").write_text(
+        "---\ndoc_id: KB-802\ntitle: 退款政策 v3\ntype: 政策\nstatus: 现行\n"
+        "effective_from: 2026-06-20\n---\n\n"
+        "# 退款政策 v3\n\n外卖订单在送达后 12 小时内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    retriever = Retriever(build_index(kb), date(2026, 9, 1))
+    spec = parse_time("2026年5月和2026年6月的退款政策", date(2026, 9, 1))
+
+    # 5 月末生效的是 KB-801，6 月末生效的是 KB-802；不能只给最晚那个窗口加权。
+    factors = retriever._window_end_factors(spec.windows)
+    assert factors == {"KB-801": 1.3, "KB-802": 1.3}
+
+
+def test_invalid_explicit_dates_are_empty_windows():
+    """不存在的日期和非法月份一样，解析不出窗口，不再夹到月末。"""
+    today = date(2026, 9, 1)
+
+    assert parse_time("2026年2月30日的退款政策", today).windows == []
+    assert parse_time("2月30日的退款政策", today).windows == []
+    assert parse_time("2026年4月31日的退款政策", today).windows == []
+    assert parse_time("2025年2月29日的退款政策", today).windows == []
+    assert parse_time("2026年13月5日的退款政策", today).windows == []
+
+    # 合法日期不受影响，闰年 2 月 29 日照常成窗。
+    assert parse_time("2024年2月29日的退款政策", today).windows == [
+        ("2024-02-29", "2024-02-29")
+    ]
+    assert parse_time("2026年5月31日的退款政策", today).windows == [
+        ("2026-05-31", "2026-05-31")
+    ]
+
+
 def test_doc_id_collision_is_reported_and_keeps_real_reference(tmp_path):
     kb = tmp_path / "kb"
     kb.mkdir()
@@ -594,6 +643,11 @@ def test_retired_document_without_successor_counts_as_history(tmp_path):
     )
     retriever = Retriever(build_index(kb), date(2026, 9, 1))
 
+    # 没有继任文档的“已废止”，只在历史问法里算答案；问“现在”必须排除。
+    now_ids = {hit.doc_id for hit in retriever.search("现在的退款政策", top_k=5).ranked}
+    assert now_ids == set()
+    past_ids = {hit.doc_id for hit in retriever.search("2025年6月的退款政策", top_k=5).ranked}
+    assert "KB-504" in past_ids
     assert retriever._history_factor("KB-504", True) == 1.6
 
 
@@ -839,8 +893,10 @@ def test_bare_after_and_before_are_directional():
 def test_successor_without_effective_from_ends_predecessor(tmp_path):
     kb = tmp_path / "kb"
     kb.mkdir()
+    # 旧版故意写成“现行”：这样它能否在“现在”消失只取决于失效日期兜底，
+    # 而不是被“状态为已废止”那条规则顺带排除。
     (kb / "KB-800_退款政策v1.md").write_text(
-        "---\ndoc_id: KB-800\ntitle: 退款政策 v1\ntype: 政策\nstatus: 已废止\n"
+        "---\ndoc_id: KB-800\ntitle: 退款政策 v1\ntype: 政策\nstatus: 现行\n"
         "effective_from: 2025-01-01\nsuperseded_by: KB-801\n---\n\n"
         "# 退款政策 v1\n\n外卖订单在购买后 7 天内可以申请退款。\n",
         encoding="utf-8",
@@ -878,7 +934,8 @@ def test_cyclic_superseded_chain_is_ignored(tmp_path):
     )
     retriever = Retriever(build_index(kb), date(2026, 9, 1))
 
-    assert retriever.chain_warnings
+    # 必须走“循环取代”这一条，而不是被另一条日期倒挂规则顺带救回来。
+    assert any("循环取代" in warning for warning in retriever.chain_warnings)
     now_ids = {hit.doc_id for hit in retriever.search("现在的退款政策", top_k=5).ranked}
     assert now_ids == {"KB-811"}
     past_ids = {hit.doc_id for hit in retriever.search("2025年6月的退款政策", top_k=5).ranked}
@@ -942,5 +999,7 @@ def test_previous_previous_month_picks_version_then(tmp_path):
     # “最近3个月”问的是当下的规定，不能把已废止的 KB-501 排在第一。
     recent = retriever.search("最近3个月的退款政策", top_k=5)
     assert recent.hits[0].doc_id == "KB-502"
+    # 不只是名次：区间内的旧版根本不该进候选。
+    assert {hit.doc_id for hit in recent.ranked} == {"KB-502"}
 
 
