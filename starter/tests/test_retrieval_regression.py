@@ -808,6 +808,115 @@ def test_month_ranges_without_year_and_range_end_month():
     assert parse_time("2026年13月5日的退款政策", today).windows == []
 
 
+def test_relative_units_ago_and_chinese_half_year_ranges():
+    today = date(2026, 9, 1)
+
+    # “N 个单位前”按对应粒度取一整段；不能因为“个季度”被当成今年第三季度。
+    assert parse_time("两个月前的退款政策", today).windows == [("2026-07-01", "2026-07-31")]
+    assert parse_time("三个季度前的退款政策", today).windows == [("2025-10-01", "2025-12-31")]
+    assert parse_time("两年前的退款政策", today).windows == [("2024-01-01", "2024-12-31")]
+    assert parse_time("30天前的退款政策", today).windows == [("2026-08-02", "2026-08-02")]
+    # “5年以前”是方向，“5年前”才是往回数五年；同时不能把 2025 的尾数当成 25。
+    assert parse_time("2025年前3个月的退款政策", today).windows == [("2025-01-01", "2025-03-31")]
+    assert parse_time("5月以前的退款政策", today).windows == [("2026-01-01", "2026-04-30")]
+
+    # 中文“上/下半年”区间合成一条连续窗口，两端年份各自解析。
+    assert parse_time("2026年上半年到2027年上半年的退款政策", today).windows == [
+        ("2026-01-01", "2027-06-30")
+    ]
+    assert parse_time("去年下半年到今年上半年的退款政策", today).windows == [
+        ("2025-07-01", "2026-06-30")
+    ]
+    assert parse_time("2025年上半年到下半年的退款政策", today).windows == [
+        ("2025-01-01", "2025-12-31")
+    ]
+    # 并列的两个半年不属于区间，各自成窗。
+    assert parse_time("去年上半年和今年下半年的退款政策", today).windows == [
+        ("2025-01-01", "2025-06-30"),
+        ("2026-07-01", "2026-12-31"),
+    ]
+
+
+def test_quarter_and_week_phrasings():
+    today = date(2026, 9, 1)
+
+    # “第二个季度”中间的“个”不影响季度解析。
+    assert parse_time("2026年第二个季度的退款政策", today).windows == [
+        ("2026-04-01", "2026-06-30")
+    ]
+    assert parse_time("2026年第2个季度到第3个季度的退款政策", today).windows == [
+        ("2026-04-01", "2026-09-30")
+    ]
+
+    # “上上上周”比“上上周”再往前一周。
+    assert parse_time("上上上周的退款政策", today).windows == [("2026-08-10", "2026-08-16")]
+    assert parse_time("上上周的退款政策", today).windows == [("2026-08-17", "2026-08-23")]
+
+    # 没写年份的 2 月 29 日在平年是空窗口，和写了年份的口径一致。
+    assert parse_time("2月29日的退款政策", today).windows == []
+    assert parse_time("2024年2月29日的退款政策", today).windows == [
+        ("2024-02-29", "2024-02-29")
+    ]
+
+
+def test_quarter_week_and_relative_day_directions():
+    today = date(2026, 9, 1)
+
+    # 并列季度：本季度和上个季度都要保留，不能只留一个。
+    assert parse_time("本季度和上个季度的退款政策", today).windows == [
+        ("2026-04-01", "2026-06-30"),
+        ("2026-07-01", "2026-09-30"),
+    ]
+
+    # 季度后面点了月份，只取那一个月。
+    assert parse_time("2026年第2季度第2个月的退款政策", today).windows == [
+        ("2026-05-01", "2026-05-31")
+    ]
+
+    # 非法周次按“解析不出时间”处理，与非法日期一致。
+    assert parse_time("第0周的退款政策", today).windows == []
+    assert parse_time("第9周的退款政策", today).windows == []
+    # 落在未来的周次标记为未来，不当作历史区间。
+    later_week = parse_time("2026年第53周的退款政策", today)
+    assert later_week.windows == [("2026-12-31", "2026-12-31")]
+    assert later_week.future is True
+
+    # 相对日带方向词时按方向展开，而不是单日。
+    assert parse_time("昨天之前的退款政策", today).windows == [("2026-01-01", "2026-08-30")]
+    assert parse_time("昨天以后的退款政策", today).windows == [("2026-08-31", "2026-09-01")]
+    # 没有方向词时仍是单日。
+    assert parse_time("昨天的退款政策", today).windows == [("2026-08-31", "2026-08-31")]
+
+
+def test_quarter_shorthands_and_month_enumeration():
+    today = date(2026, 9, 1)
+
+    # 顿号枚举的两个月各自成窗，不能只留后一个。
+    assert parse_time("2026年5、6月的退款政策", today).windows == [
+        ("2026-05-01", "2026-05-31"),
+        ("2026-06-01", "2026-06-30"),
+    ]
+    # “三四季度”是第三到第四季度。
+    assert parse_time("2026年三四季度的退款政策", today).windows == [
+        ("2026-07-01", "2026-12-31")
+    ]
+    # “前两个季度”是 1–6 月，不是“2025 年以前”。
+    assert parse_time("2026年前两个季度的退款政策", today).windows == [
+        ("2026-01-01", "2026-06-30")
+    ]
+    # “最后一个季度”是第四季度，不能把“一个季度”里的“一”当成第一季度。
+    assert parse_time("2026年最后一个季度的退款政策", today).windows == [
+        ("2026-10-01", "2026-12-31")
+    ]
+    # 上半月/下半月按 15 日切分。
+    assert parse_time("2026年5月上半月的退款政策", today).windows == [
+        ("2026-05-01", "2026-05-15")
+    ]
+    assert parse_time("2026年5月下半月的退款政策", today).windows == [
+        ("2026-05-16", "2026-05-31")
+    ]
+
+
 def test_two_digit_years_expand_to_20xx():
     today = date(2026, 9, 1)
 
