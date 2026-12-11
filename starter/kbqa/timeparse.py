@@ -303,6 +303,18 @@ def _month_and_day_windows(
 ) -> list[tuple[str, str]]:
     """处理“6 月”“6 月 18 日”“六月第二周”“618”这类零散写法。"""
     windows: list[tuple[str, str]] = []
+
+    def year_at(position: int, fallback: int) -> int:
+        """每个“X月”优先用它前面最近的一个年份标记，而不是整句第一个年份。"""
+        prefix = cleaned[:position]
+        markers = [(match.start(), int(match.group(1))) for match in _YEAR.finditer(prefix)]
+        for word, offset in (("前年", 2), ("去年", 1), ("今年", 0), ("本年", 0)):
+            index = prefix.rfind(word)
+            if index >= 0:
+                markers.append((index, today.year - offset))
+        return max(markers)[1] if markers else fallback
+
+    active_year = year
     for match in _DASH_MONTH.finditer(cleaned):
         number = int(match.group(2))
         if 1 <= number <= 12:
@@ -324,42 +336,44 @@ def _month_and_day_windows(
         return windows
 
     for position, month in months:
+        active_year = year_at(position, active_year)
+        month_year = active_year
         next_month = next((p for p, _ in months if p > position), len(cleaned))
         segment = cleaned[position:next_month]
         week = _WEEK.search(segment)
         if week:
             number = cn_number(week.group(1)) or 1
-            start = _clamp_day(year, month, (number - 1) * 7 + 1)
-            end = _clamp_day(year, month, number * 7)
+            start = _clamp_day(month_year, month, (number - 1) * 7 + 1)
+            end = _clamp_day(month_year, month, number * 7)
             windows.append((start.isoformat(), end.isoformat()))
             spec.labels.append("%d月第%d周" % (month, number))
             continue
         if "月初" in segment:
-            point = _clamp_day(year, month, 1)
+            point = _clamp_day(month_year, month, 1)
             windows.append((point.isoformat(), point.isoformat()))
             spec.labels.append("%d月初" % month)
             continue
         if "月中" in segment:
-            point = _clamp_day(year, month, 15)
+            point = _clamp_day(month_year, month, 15)
             windows.append((point.isoformat(), point.isoformat()))
             spec.labels.append("%d月中" % month)
             continue
         if "月底" in segment or "月末" in segment:
-            point = _clamp_day(year, month, 31)
+            point = _clamp_day(month_year, month, 31)
             windows.append((point.isoformat(), point.isoformat()))
             spec.labels.append("%d月底" % month)
             continue
         days = [cn_number(match.group(1)) for match in _DAY.finditer(segment)]
         days = [day for day in days if day and 1 <= day <= 31]
         if not days:
-            if not allow_month_only and (year, month) in (covered_months or set()):
+            if not allow_month_only and (month_year, month) in (covered_months or set()):
                 # 这个“6月”是“6月18日至20日”被吃掉范围后残留的月份，不能再扩成整月。
                 continue
-            windows.append(month_window(year, month))
+            windows.append(month_window(month_year, month))
             spec.labels.append("%d月" % month)
             continue
         for day in days:
-            point = _clamp_day(year, month, day)
+            point = _clamp_day(month_year, month, day)
             windows.append((point.isoformat(), point.isoformat()))
             spec.labels.append("%d月%d日" % (month, day))
     return windows

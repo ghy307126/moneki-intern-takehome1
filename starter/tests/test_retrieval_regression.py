@@ -309,6 +309,18 @@ def test_day_range_is_not_expanded_to_whole_month():
     assert spec.as_of == date(2026, 6, 20)
 
 
+def test_each_month_uses_its_own_year():
+    today = date(2026, 9, 1)
+
+    explicit = parse_time("2025年5月和2026年7月的退款政策", today)
+    assert explicit.windows == [("2025-05-01", "2025-05-31"), ("2026-07-01", "2026-07-31")]
+    assert explicit.as_of == date(2026, 7, 31)
+
+    relative = parse_time("去年5月和今年6月的退款政策", today)
+    assert relative.windows == [("2025-05-01", "2025-05-31"), ("2026-06-01", "2026-06-30")]
+    assert relative.as_of == date(2026, 6, 30)
+
+
 def test_full_date_and_day_date_in_same_sentence_are_both_kept():
     spec = parse_time("2026年6月18日和6月20日的退款政策", date(2026, 9, 1))
 
