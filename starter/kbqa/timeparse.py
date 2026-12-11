@@ -110,6 +110,12 @@ _YEAR_BEFORE = re.compile(
 _YEAR_FIRST_MONTHS = re.compile(
     r"(?:(20\d{2})\s*年|(今年|去年|前年))\s*前\s*(\d{1,2}|[一二两三四五六七八九十]+)\s*个?月"
 )
+#: “25年5月”“25年Q2”“25年底”：两位年份补成 20xx；只有后面紧跟日期粒度时才补，
+#: 避免把“5年内”这类时长说法误当成 2005 年。
+_SHORT_YEAR = re.compile(
+    r"(?<![\d年/\-])(\d{2})\s*年(?=\s*(?:(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*月"
+    r"|[Qq][1-4]|[Hh][12]|年初|年底|年末|年中|初|底|末|中))"
+)
 #: “5月1日以后”“5月1日以前”：精确到日之后的方向性区间。
 _MONTH_DAY_AFTER = re.compile(
     r"(?:(20\d{2})\s*年)?\s*(%s)\s*月\s*(%s)\s*[日号]\s*(?:以后|之后|起|开始|以来|至今|到今天|后(?!\d))" % (_NUM, _NUM)
@@ -232,11 +238,16 @@ def _normalise_dates(text: str) -> str:
     return _DOT_DATE.sub(dotted, _CN_YEAR.sub(cn_year, text))
 
 
+def _expand_short_years(text: str) -> str:
+    """“25年5月”补成“2025年5月”；只补后面跟着日期粒度的两位年份。"""
+    return _SHORT_YEAR.sub(lambda match: "20%s年" % match.group(1), text)
+
+
 def parse_time(text: str, today: date) -> TimeSpec:
     """把问句里的时间说法解析成闭区间。找不到时间就返回空的 TimeSpec。"""
     spec = TimeSpec()
     # 查询里的空格可能是半角、全角或制表符；先统一去掉，避免“前 年 5 月”被拆开。
-    cleaned = _normalise_dates(re.sub(r"\s+", "", text))
+    cleaned = _normalise_dates(_expand_short_years(re.sub(r"\s+", "", text)))
     year_match = _YEAR.search(cleaned)
     year = int(year_match.group(1)) if year_match else None
     if "去年" in cleaned:

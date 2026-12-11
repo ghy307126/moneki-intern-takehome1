@@ -754,6 +754,22 @@ def test_month_ranges_without_year_and_range_end_month():
     assert parse_time("2026年13月5日的退款政策", today).windows == []
 
 
+def test_two_digit_years_expand_to_20xx():
+    today = date(2026, 9, 1)
+
+    assert parse_time("25年5月的退款政策", today).windows == [("2025-05-01", "2025-05-31")]
+    assert parse_time("25年5月到26年6月的退款政策", today).windows == [
+        ("2025-05-01", "2026-06-30")
+    ]
+    assert parse_time("25年Q2的退款政策", today).windows == [("2025-04-01", "2025-06-30")]
+    assert parse_time("25年H1的退款政策", today).windows == [("2025-01-01", "2025-06-30")]
+    assert parse_time("25年底的退款政策", today).windows == [("2025-12-31", "2025-12-31")]
+
+    # “5年内”是时长，不是 2005 年；四位年份保持原样。
+    assert parse_time("5年内的退款政策", today).windows == []
+    assert parse_time("2026年5月的退款政策", today).windows == [("2026-05-01", "2026-05-31")]
+
+
 def test_relative_days_are_single_day_windows():
     today = date(2026, 9, 1)
 
