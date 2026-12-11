@@ -22,6 +22,11 @@ _DASH_MONTH = re.compile(r"(20\d{2})\s*[-/]\s*(\d{1,2})(?!\s*[-/]\s*\d)")
 _HALF_YEAR = re.compile(r"(上|下|前|后)半年")
 #: “2025年H1/H2”“今年H2”：英文记法的上/下半年。
 _HALF_YEAR_EN = re.compile(r"(?:(20\d{2})\s*年?|(今年|去年|前年))?\s*[Hh]\s*([12])")
+#: “H1到H2”“2025年H1到2026年H2”：半年区间。
+_HALF_YEAR_RANGE = re.compile(
+    r"(?:(20\d{2})\s*年?|(今年|去年|前年))?\s*[Hh]\s*([12])\s*(?:到|至|~|～|-|—|–)\s*"
+    r"(?:(20\d{2})\s*年?|(今年|去年|前年))?\s*[Hh]\s*([12])"
+)
 #: “2026年第2周”：从 1 月 1 日起每 7 天一块。
 _YEAR_WEEK = re.compile(r"(?:(20\d{2})\s*年|(今年|去年|前年))\s*第\s*(%s)\s*周" % _NUM)
 _DAY = re.compile(r"(%s)\s*[日号]" % _NUM)
@@ -232,6 +237,7 @@ def parse_time(text: str, today: date) -> TimeSpec:
             _DASH_MONTH,
             _HALF_YEAR,
             _HALF_YEAR_EN,
+            _HALF_YEAR_RANGE,
             _YEAR_WEEK,
             _FULL_DATE,
             _DATE_RANGE,
@@ -319,9 +325,37 @@ def parse_time(text: str, today: date) -> TimeSpec:
                 windows.append((start.isoformat(), end.isoformat()))
                 spec.labels.append(year_week.group(0))
 
-    # “2025年H1/H2”“今年H2”按上/下半年。
-    half_en = _HALF_YEAR_EN.search(cleaned)
-    if half_en:
+    # “2025年H1/H2”“今年H2”按上/下半年；“H1到H2”则合成半年区间。
+    half_range = _HALF_YEAR_RANGE.search(cleaned)
+    half_en = None if half_range else _HALF_YEAR_EN.search(cleaned)
+    if half_range:
+        start_year = (
+            int(half_range.group(1))
+            if half_range.group(1)
+            else (
+                today.year - _RELATIVE_YEAR[half_range.group(2)]
+                if half_range.group(2)
+                else today.year
+            )
+        )
+        end_year = (
+            int(half_range.group(4))
+            if half_range.group(4)
+            else (
+                today.year - _RELATIVE_YEAR[half_range.group(5)]
+                if half_range.group(5)
+                else start_year
+            )
+        )
+        start_month = 1 if half_range.group(3) == "1" else 7
+        end_month = 6 if half_range.group(6) == "1" else 12
+        start = date(start_year, start_month, 1)
+        if half_range.group(4) is None and half_range.group(5) is None and end_month < start_month:
+            end_year += 1
+        end = date(end_year, end_month, monthrange(end_year, end_month)[1])
+        windows.append((min(start, end).isoformat(), max(start, end).isoformat()))
+        spec.labels.append(half_range.group(0))
+    elif half_en:
         half_year = (
             int(half_en.group(1))
             if half_en.group(1)
@@ -353,7 +387,7 @@ def parse_time(text: str, today: date) -> TimeSpec:
     if len(years) > 1 and has_month_expression and not (year_before_match or year_after_match):
         for match in _YEAR.finditer(cleaned):
             tail = cleaned[match.end():]
-            if re.match(r"\s*(?:的)?\s*(?:%s)\s*月" % _NUM, tail) or re.match(r"\s*[-/]\s*\d{1,2}", tail) or re.match(r"\s*(?:第?[1-4一二三四]\s*季度|[Qq][1-4])", tail):
+            if re.match(r"\s*(?:的)?\s*(?:%s)\s*月" % _NUM, tail) or re.match(r"\s*[-/]\s*\d{1,2}", tail) or re.match(r"\s*(?:第?[1-4一二三四]\s*季度|[Qq][1-4])", tail) or re.match(r"\s*[Hh][12]", tail):
                 continue
             item = int(match.group(1))
             window = (date(item, 1, 1).isoformat(), date(item, 12, 31).isoformat())

@@ -711,6 +711,11 @@ def test_year_week_and_english_half_year():
     assert parse_time("2025H2的退款政策", today).windows == [("2025-07-01", "2025-12-31")]
     assert parse_time("H1的退款政策", today).windows == [("2026-01-01", "2026-06-30")]
     assert parse_time("去年H2的退款政策", today).windows == [("2025-07-01", "2025-12-31")]
+    assert parse_time("H1到H2的退款政策", today).windows == [("2026-01-01", "2026-12-31")]
+    assert parse_time("2025年H1到H2的退款政策", today).windows == [("2025-01-01", "2025-12-31")]
+    assert parse_time("2025年H1到2026年H2的退款政策", today).windows == [("2025-01-01", "2026-12-31")]
+    assert parse_time("去年H1到今年H2的退款政策", today).windows == [("2025-01-01", "2026-12-31")]
+    assert parse_time("2025H2到2026H1的退款政策", today).windows == [("2025-07-01", "2026-06-30")]
 
 
 def test_relative_year_scoped_ranges_and_multi_year():
