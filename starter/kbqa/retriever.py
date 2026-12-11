@@ -108,7 +108,15 @@ class Retriever:
         for doc_id, meta in index.docs_meta.items():
             successor = meta.get("superseded_by")
             if successor and successor in index.docs_meta:
-                self._effective_to[doc_id] = index.docs_meta[successor].get("effective_from")
+                successor_meta = index.docs_meta[successor]
+                # 继任文档没写生效日期时，不能把旧版当成永远有效：
+                # 依次退到继任的更新时间、今天，至少保证“现在”只留继任版。
+                end = (
+                    successor_meta.get("effective_from")
+                    or successor_meta.get("updated_at")
+                    or self.today.isoformat()
+                )
+                self._effective_to[doc_id] = end
                 self._in_chain.add(doc_id)
                 self._in_chain.add(successor)
         self._title_tokens = {
