@@ -27,7 +27,7 @@ _DATE_RANGE = re.compile(
     % (_NUM, _NUM, _RANGE, _NUM, _NUM)
 )
 _MONTH_RANGE = re.compile(
-    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?\s*%s\s*(?:(20\d{2})\s*年|(今年|去年|前年))?\s*(%s)\s*月(?:份)?" % (_NUM, _RANGE, _NUM)
+    r"(?:(20\d{2})\s*年|(今年|去年|前年))?\s*(%s)\s*月(?:份)?\s*%s\s*(?:(20\d{2})\s*年|(今年|去年|前年))?\s*(%s)\s*月(?:份)?" % (_NUM, _RANGE, _NUM)
 )
 _DAY_RANGE = re.compile(r"(%s)\s*[日号]\s*%s\s*(%s)\s*[日号]" % (_NUM, _RANGE, _NUM))
 _QUARTER = re.compile(r"(?:(20\d{2})\s*年)?\s*(?:第?([1-4一二三四])\s*季度|[Qq]([1-4]))")
@@ -335,17 +335,23 @@ def _ranges(cleaned: str, year: int, today: date, spec: TimeSpec) -> tuple[str, 
         return (min(start, end).isoformat(), max(start, end).isoformat())
 
     def month_range(match):
-        y = int(match.group(1)) if match.group(1) else year
-        first = cn_number(match.group(2))
-        end_token = match.group(3) or match.group(4)
-        if match.group(4):
-            end_y = today.year - {"今年": 0, "去年": 1, "前年": 2}[match.group(4)]
+        start_token = match.group(1) or match.group(2)
+        if match.group(2):
+            y = today.year - {"今年": 0, "去年": 1, "前年": 2}[match.group(2)]
+        elif start_token:
+            y = int(start_token)
+        else:
+            y = year
+        first = cn_number(match.group(3))
+        end_token = match.group(4) or match.group(5)
+        if match.group(5):
+            end_y = today.year - {"今年": 0, "去年": 1, "前年": 2}[match.group(5)]
         else:
             end_y = int(end_token) if end_token else y
-        last = cn_number(match.group(5))
+        last = cn_number(match.group(6))
         if not (first and last and 1 <= first <= 12 and 1 <= last <= 12):
             return None
-        if match.group(3) is None and match.group(4) is None and last < first:
+        if match.group(4) is None and match.group(5) is None and last < first:
             end_y = y + 1
         return (month_window(y, first)[0], month_window(end_y, last)[1])
 

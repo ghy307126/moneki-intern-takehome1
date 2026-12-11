@@ -434,9 +434,11 @@ def test_doc_id_collision_is_reported_and_keeps_real_reference(tmp_path):
 
 def test_cross_year_month_range_with_relative_end_year():
     spec = parse_time("2025年5月到今年6月的退款政策", date(2026, 9, 1))
-
     assert spec.windows == [("2025-05-01", "2026-06-30")]
     assert spec.as_of == date(2026, 6, 30)
+
+    relative = parse_time("去年5月到今年6月的退款政策", date(2026, 9, 1))
+    assert relative.windows == [("2025-05-01", "2026-06-30")]
 
 
 def test_multi_year_before_and_after_use_the_years_correctly():
