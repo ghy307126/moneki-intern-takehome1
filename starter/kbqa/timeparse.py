@@ -39,6 +39,7 @@ _MONTH_BEFORE = re.compile(
     r"(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?\s*(?:以前|之前)" % _NUM
 )
 _YEAR_AFTER = re.compile(r"(20\d{2})\s*年\s*(?:以后|之后|起|开始|以来)")
+_YEAR_BEFORE = re.compile(r"(20\d{2})\s*年\s*(?:以前|之前|前(?!半年))")
 
 RELATIVE_WHOLE = ("最近", "近期", "这段时间", "整体", "总体", "目前为止", "至今", "累计", "全部时间")
 #: 指向未来的说法：数据区间之外，只能如实说没有数据。
@@ -132,6 +133,7 @@ def parse_time(text: str, today: date) -> TimeSpec:
             _DIRECTIONAL,
             _MONTH_BEFORE,
             _YEAR_AFTER,
+            _YEAR_BEFORE,
         )
     )
     if len(years) > 1 and not has_month_expression:
@@ -245,6 +247,16 @@ def parse_time(text: str, today: date) -> TimeSpec:
             windows = [window for window in windows if window != full_year]
             windows.append((start.isoformat(), today.isoformat()))
             spec.labels.append(year_after_match.group(0))
+
+    # “2025年以前”按 2024 年整年判定，as_of 落在 2024-12-31。
+    year_before_match = _YEAR_BEFORE.search(cleaned)
+    if year_before_match:
+        before_year = int(year_before_match.group(1))
+        start = date(before_year - 1, 1, 1)
+        end = min(date(before_year - 1, 12, 31), today)
+        if start <= end:
+            windows.append((start.isoformat(), end.isoformat()))
+            spec.labels.append(year_before_match.group(0))
 
     windows.extend(_relative_windows(cleaned, today, spec, bool(windows)))
 

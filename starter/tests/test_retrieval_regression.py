@@ -372,6 +372,10 @@ def test_backward_month_and_forward_year_direction():
     assert after.as_of == today
     assert after.future is False
 
+    year_before = parse_time("2025年以前的退款政策", today)
+    assert year_before.windows == [("2024-01-01", "2024-12-31")]
+    assert year_before.as_of == date(2024, 12, 31)
+
 
 def test_cross_year_ranges_use_the_end_year():
     today = date(2026, 9, 1)
