@@ -20,6 +20,10 @@ _DOT_DATE = re.compile(r"(?<![\d.])(20\d{2})\.(\d{1,2})(?:\.(\d{1,2}))?(?![\d.])
 _FULL_DATE = re.compile(r"(20\d{2})[-/年]\s*(\d{1,2})[-/月]\s*(\d{1,2})\s*[日号]?")
 _DASH_MONTH = re.compile(r"(20\d{2})\s*[-/]\s*(\d{1,2})(?!\s*[-/]\s*\d)")
 _HALF_YEAR = re.compile(r"(上|下|前|后)半年")
+#: “2025年H1/H2”“今年H2”：英文记法的上/下半年。
+_HALF_YEAR_EN = re.compile(r"(?:(20\d{2})\s*年?|(今年|去年|前年))?\s*[Hh]\s*([12])")
+#: “2026年第2周”：从 1 月 1 日起每 7 天一块。
+_YEAR_WEEK = re.compile(r"(?:(20\d{2})\s*年|(今年|去年|前年))\s*第\s*(%s)\s*周" % _NUM)
 _DAY = re.compile(r"(%s)\s*[日号]" % _NUM)
 _WEEK = re.compile(r"第\s*(%s)\s*周" % _NUM)
 _RANGE = r"(?:到|至|~|～|-|—|–)"
@@ -227,11 +231,14 @@ def parse_time(text: str, today: date) -> TimeSpec:
             _MONTH,
             _DASH_MONTH,
             _HALF_YEAR,
+            _HALF_YEAR_EN,
+            _YEAR_WEEK,
             _FULL_DATE,
             _DATE_RANGE,
             _MONTH_RANGE,
             _DAY_RANGE,
             _QUARTER,
+            _QUARTER_RANGE,
             _YEAR_EDGE,
             _DIRECTIONAL,
             _MONTH_BEFORE,
@@ -295,6 +302,40 @@ def parse_time(text: str, today: date) -> TimeSpec:
                 point = date(granularity_year, 7, 1)
                 windows.append((point.isoformat(), point.isoformat()))
             spec.labels.append(edge_match.group(0))
+
+    # “2026年第2周”按 1 月 1 日起每 7 天一块切。
+    year_week = _YEAR_WEEK.search(cleaned)
+    if year_week:
+        week_year = (
+            int(year_week.group(1))
+            if year_week.group(1)
+            else today.year - _RELATIVE_YEAR[year_week.group(2)]
+        )
+        week = cn_number(year_week.group(3))
+        if week and 1 <= week <= 53:
+            start = date(week_year, 1, 1) + timedelta(days=(week - 1) * 7)
+            if start.year == week_year:
+                end = min(start + timedelta(days=6), date(week_year, 12, 31))
+                windows.append((start.isoformat(), end.isoformat()))
+                spec.labels.append(year_week.group(0))
+
+    # “2025年H1/H2”“今年H2”按上/下半年。
+    half_en = _HALF_YEAR_EN.search(cleaned)
+    if half_en:
+        half_year = (
+            int(half_en.group(1))
+            if half_en.group(1)
+            else (
+                today.year - _RELATIVE_YEAR[half_en.group(2)]
+                if half_en.group(2)
+                else today.year
+            )
+        )
+        first_month = 1 if half_en.group(3) == "1" else 7
+        windows.append(
+            (date(half_year, first_month, 1).isoformat(), month_window(half_year, first_month + 5)[1])
+        )
+        spec.labels.append(half_en.group(0))
 
     # “2025年前3个月”是 1 月到 3 月，不是“2024 年以前”。
     if first_months_match:

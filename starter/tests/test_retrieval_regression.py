@@ -701,6 +701,18 @@ def test_edge_before_and_short_range_end_day():
     assert parse_time("2025年5月到6月15日的退款政策", today).windows == [("2025-05-01", "2025-06-15")]
 
 
+def test_year_week_and_english_half_year():
+    today = date(2026, 9, 1)
+
+    assert parse_time("2026年第2周的退款政策", today).windows == [("2026-01-08", "2026-01-14")]
+    assert parse_time("今年第1周的退款政策", today).windows == [("2026-01-01", "2026-01-07")]
+    assert parse_time("2025年第53周的退款政策", today).windows == [("2025-12-31", "2025-12-31")]
+    assert parse_time("2025年H1的退款政策", today).windows == [("2025-01-01", "2025-06-30")]
+    assert parse_time("2025H2的退款政策", today).windows == [("2025-07-01", "2025-12-31")]
+    assert parse_time("H1的退款政策", today).windows == [("2026-01-01", "2026-06-30")]
+    assert parse_time("去年H2的退款政策", today).windows == [("2025-07-01", "2025-12-31")]
+
+
 def test_relative_year_scoped_ranges_and_multi_year():
     today = date(2026, 9, 1)
 
