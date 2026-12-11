@@ -350,9 +350,16 @@ def parse_time(text: str, today: date) -> TimeSpec:
         start_month = 1 if half_range.group(3) == "1" else 7
         end_month = 6 if half_range.group(6) == "1" else 12
         start = date(start_year, start_month, 1)
-        if half_range.group(4) is None and half_range.group(5) is None and end_month < start_month:
-            end_year += 1
         end = date(end_year, end_month, monthrange(end_year, end_month)[1])
+        if start > end:
+            # “H2到H1”这类反向半年：终点取本年已结束的那半年，起点回退一年；
+            # 若起点写了年份、终点没写，则终点顺延一年。
+            if half_range.group(1) is None and half_range.group(2) is None:
+                start_year -= 1
+            elif half_range.group(4) is None and half_range.group(5) is None:
+                end_year += 1
+            start = date(start_year, start_month, 1)
+            end = date(end_year, end_month, monthrange(end_year, end_month)[1])
         windows.append((min(start, end).isoformat(), max(start, end).isoformat()))
         spec.labels.append(half_range.group(0))
     elif half_en:
