@@ -8,12 +8,15 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Optional
 
-_CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6,
-              "七": 7, "八": 8, "九": 9, "十": 10}
+_CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+              "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 
-_NUM = r"\d{1,2}|[一二三四五六七八九十]{1,3}"
+_NUM = r"\d{1,2}|[一二两三四五六七八九十]{1,3}"
 _MONTH = re.compile(r"(%s)\s*月(?:份)?" % _NUM)
 _YEAR = re.compile(r"(20\d{2})\s*年")
+#: 中文数字年份（二〇二五年/二零二五年）与点分日期（2025.5.5）先规整成常规写法。
+_CN_YEAR = re.compile(r"([〇零一二三四五六七八九]{4})\s*年")
+_DOT_DATE = re.compile(r"(?<![\d.])(20\d{2})\.(\d{1,2})(?:\.(\d{1,2}))?(?![\d.])")
 _FULL_DATE = re.compile(r"(20\d{2})[-/年]\s*(\d{1,2})[-/月]\s*(\d{1,2})\s*[日号]?")
 _DASH_MONTH = re.compile(r"(20\d{2})\s*[-/]\s*(\d{1,2})(?!\s*[-/]\s*\d)")
 _HALF_YEAR = re.compile(r"(上|下|前|后)半年")
@@ -30,6 +33,10 @@ _MONTH_RANGE = re.compile(
     r"(?:(20\d{2})\s*年|(今年|去年|前年))?\s*(%s)\s*月(?:份)?\s*%s\s*(?:(20\d{2})\s*年|(今年|去年|前年))?\s*(%s)\s*月(?:份)?" % (_NUM, _RANGE, _NUM)
 )
 _DAY_RANGE = re.compile(r"(%s)\s*[日号]\s*%s\s*(%s)\s*[日号]" % (_NUM, _RANGE, _NUM))
+#: “2025年1至3月”“2025年1-3月”省略了起始月份后面的“月”。
+_MONTH_RANGE_SHORT = re.compile(
+    r"(20\d{2})\s*年\s*(%s)\s*(?:月)?\s*%s\s*(%s)\s*月(?:份)?" % (_NUM, _RANGE, _NUM)
+)
 _QUARTER = re.compile(r"(?:(20\d{2})\s*年)?\s*(?:第?([1-4一二三四])\s*季度|[Qq]([1-4]))")
 _YEAR_EDGE = re.compile(r"(?:(20\d{2})\s*年)?\s*(年初|年底|年末|年中)")
 _DIRECTIONAL = re.compile(
@@ -38,11 +45,36 @@ _DIRECTIONAL = re.compile(
 _MONTH_BEFORE = re.compile(
     r"(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?\s*(?:以前|之前)" % _NUM
 )
-_YEAR_AFTER = re.compile(r"(20\d{2})\s*年\s*(?:以后|之后|起|开始|以来)")
+_YEAR_AFTER = re.compile(r"(20\d{2})\s*年\s*(?:以后|之后|起|开始|以来|至今|到现在为止|到现在)")
 _YEAR_BEFORE = re.compile(r"(20\d{2})\s*年\s*(?:以前|之前|前(?!半年))")
 _YEAR_FIRST_MONTHS = re.compile(
-    r"(20\d{2})\s*年\s*前\s*(\d{1,2}|[一二三四五六七八九十]+)\s*个?月"
+    r"(20\d{2})\s*年\s*前\s*(\d{1,2}|[一二两三四五六七八九十]+)\s*个?月"
 )
+#: “5月1日以后”“5月1日以前”：精确到日之后的方向性区间。
+_MONTH_DAY_AFTER = re.compile(
+    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月\s*(%s)\s*[日号]\s*(?:以后|之后|起|开始|以来|至今)" % (_NUM, _NUM)
+)
+_MONTH_DAY_BEFORE = re.compile(
+    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月\s*(%s)\s*[日号]\s*(?:以前|之前)" % (_NUM, _NUM)
+)
+#: “5月初以后”“5月底至今”：从该月月初/月中/月底到今天。
+_MONTH_EDGE_AFTER = re.compile(
+    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?\s*(初|中|底|末)\s*"
+    r"(?:以后|之后|起|开始|以来|至今|到现在)" % _NUM
+)
+#: “2025年底至今”“年初以来”：从该年度节点到今天。
+_YEAR_EDGE_AFTER = re.compile(
+    r"(?:(20\d{2})\s*年)?\s*(年初|年底|年末|年中)\s*"
+    r"(?:以后|之后|起|开始|以来|至今|到现在)"
+)
+#: “最近3个月”“过去30天”“近两年”：以今天为终点往回数。
+_RECENT = re.compile(
+    r"(?:最近|近期|近|过去)\s*(%s)\s*个?\s*(月|天|日|周|星期|年)" % _NUM
+)
+_RECENT_HALF = re.compile(r"(?:最近|近期|近|过去)\s*半年")
+
+_QUARTER_THIS = ("本季度", "这个季度", "本季")
+_QUARTER_LAST = ("上个季度", "上季度", "上一季度", "上季")
 
 RELATIVE_WHOLE = ("最近", "近期", "这段时间", "整体", "总体", "目前为止", "至今", "累计", "全部时间")
 #: 指向未来的说法：数据区间之外，只能如实说没有数据。
@@ -103,10 +135,34 @@ def _clamp_day(year: int, month: int, day: int) -> date:
     return date(year, month, min(max(day, 1), last))
 
 
+def _shift_months(anchor: date, months: int) -> date:
+    """从某天往回数 N 个月；月底对不齐时取目标月的最后一天。"""
+    year, month = anchor.year, anchor.month - months
+    while month <= 0:
+        month += 12
+        year -= 1
+    return date(year, month, min(anchor.day, monthrange(year, month)[1]))
+
+
+def _normalise_dates(text: str) -> str:
+    """把中文数字年份与点分日期换成常规写法，后续解析器只认一种格式。"""
+    def cn_year(match):
+        digits = "".join(str(_CN_DIGITS[char]) for char in match.group(1))
+        return "%s年" % digits
+
+    def dotted(match):
+        parts = [match.group(1), match.group(2)]
+        if match.group(3):
+            parts.append(match.group(3))
+        return "-".join(parts)
+
+    return _DOT_DATE.sub(dotted, _CN_YEAR.sub(cn_year, text))
+
+
 def parse_time(text: str, today: date) -> TimeSpec:
     """把问句里的时间说法解析成闭区间。找不到时间就返回空的 TimeSpec。"""
     spec = TimeSpec()
-    cleaned = text.replace(" ", "")
+    cleaned = _normalise_dates(text.replace(" ", ""))
     year_match = _YEAR.search(cleaned)
     year = int(year_match.group(1)) if year_match else None
     if "去年" in cleaned:
@@ -223,6 +279,58 @@ def parse_time(text: str, today: date) -> TimeSpec:
             covered_months=_covered_months(windows),
         )
     )
+
+    # “2025年底至今”“年初以来”按该年度节点到今天。
+    year_edge_after = _YEAR_EDGE_AFTER.search(cleaned)
+    if year_edge_after:
+        node_year = int(year_edge_after.group(1)) if year_edge_after.group(1) else (year or today.year)
+        node_day = {"年初": (1, 1), "年底": (12, 31), "年末": (12, 31), "年中": (7, 1)}[
+            year_edge_after.group(2)
+        ]
+        point = date(node_year, node_day[0], node_day[1])
+        exact = (point.isoformat(), point.isoformat())
+        if point <= today:
+            windows = [window for window in windows if window != exact]
+            windows.append((point.isoformat(), today.isoformat()))
+            spec.labels.append(year_edge_after.group(0))
+
+    # “5月初以后”“5月底至今”按该月月初/月中/月底到今天。
+    edge_after_match = _MONTH_EDGE_AFTER.search(cleaned)
+    if edge_after_match:
+        edge_year = int(edge_after_match.group(1)) if edge_after_match.group(1) else (year or today.year)
+        edge_month = cn_number(edge_after_match.group(2))
+        if edge_month and 1 <= edge_month <= 12:
+            edge_day = {"初": 1, "中": 15, "底": 31, "末": 31}[edge_after_match.group(3)]
+            point = _clamp_day(edge_year, edge_month, edge_day)
+            exact = (point.isoformat(), point.isoformat())
+            if point <= today:
+                windows = [window for window in windows if window != exact]
+                windows.append((point.isoformat(), today.isoformat()))
+                spec.labels.append(edge_after_match.group(0))
+
+    # “5月1日以后”是从那天到今天，“5月1日以前”是本年年初到前一天。
+    date_after_match = _MONTH_DAY_AFTER.search(cleaned)
+    date_before_match = _MONTH_DAY_BEFORE.search(cleaned)
+    if date_after_match or date_before_match:
+        match = date_after_match or date_before_match
+        point_year = int(match.group(1)) if match.group(1) else (year or today.year)
+        point_month = cn_number(match.group(2))
+        point_day = cn_number(match.group(3))
+        if point_month and point_day and 1 <= point_month <= 12:
+            point = _clamp_day(point_year, point_month, point_day)
+            exact = (point.isoformat(), point.isoformat())
+            if date_after_match:
+                if point <= today:
+                    windows = [window for window in windows if window != exact]
+                    windows.append((point.isoformat(), today.isoformat()))
+                    spec.labels.append(date_after_match.group(0))
+            else:
+                start = date(point_year, 1, 1)
+                end = point - timedelta(days=1)
+                if start <= end:
+                    windows = [window for window in windows if window != exact]
+                    windows.append((start.isoformat(), end.isoformat()))
+                    spec.labels.append(date_before_match.group(0))
 
     # “2025年5月以后”“5月到现在”按从该月到今天的区间处理。
     direction_match = _DIRECTIONAL.search(cleaned)
@@ -376,7 +484,17 @@ def _ranges(cleaned: str, year: int, today: date, spec: TimeSpec) -> tuple[str, 
         end = _clamp_day(end_year, end_month, last)
         return (min(start, end).isoformat(), max(start, end).isoformat())
 
+    def short_month_range(match):
+        # “2025年1至3月”：起始月份后面省略了“月”，结束年份跟着起始年份。
+        start_year = int(match.group(1))
+        first, last = cn_number(match.group(2)), cn_number(match.group(3))
+        if not (first and last and 1 <= first <= 12 and 1 <= last <= 12):
+            return None
+        end_year = start_year + 1 if last < first else start_year
+        return (month_window(start_year, first)[0], month_window(end_year, last)[1])
+
     take(_DATE_RANGE, date_range)
+    take(_MONTH_RANGE_SHORT, short_month_range)
     take(_MONTH_RANGE, month_range)
     take(_DAY_RANGE, day_range)
     return cleaned, windows
@@ -395,7 +513,46 @@ def _relative_windows(cleaned: str, today: date, spec: TimeSpec, has_windows: bo
             spec.labels.append(word)
             spec.future = True
             return windows
-    if "上个月" in cleaned or "上月" in cleaned:
+    # “本季度”“上季度”：按自然季度切，而不是退化成整年。
+    if any(word in cleaned for word in _QUARTER_THIS):
+        first = (today.month - 1) // 3 * 3 + 1
+        windows.append((date(today.year, first, 1).isoformat(), month_window(today.year, first + 2)[1]))
+        spec.labels.append("本季度")
+    elif any(word in cleaned for word in _QUARTER_LAST):
+        first = (today.month - 1) // 3 * 3 + 1
+        end_month, end_year = first - 1, today.year
+        if end_month == 0:
+            end_month, end_year = 12, today.year - 1
+        start_month, start_year = end_month - 2, end_year
+        if start_month <= 0:
+            start_month, start_year = start_month + 12, start_year - 1
+        windows.append((date(start_year, start_month, 1).isoformat(), month_window(end_year, end_month)[1]))
+        spec.labels.append("上季度")
+    # “最近3个月”“过去30天”“近半年”：从今天往回数，终点始终是今天。
+    recent = _RECENT.search(cleaned)
+    if recent and not has_windows:
+        amount = cn_number(recent.group(1))
+        unit = recent.group(2)
+        if amount and amount > 0:
+            if unit == "月":
+                start = _shift_months(today, amount)
+            elif unit == "年":
+                start = _shift_months(today, amount * 12)
+            elif unit in ("周", "星期"):
+                start = today - timedelta(days=amount * 7 - 1)
+            else:
+                start = today - timedelta(days=amount - 1)
+            windows.append((start.isoformat(), today.isoformat()))
+            spec.labels.append(recent.group(0))
+    elif _RECENT_HALF.search(cleaned) and not has_windows:
+        windows.append((_shift_months(today, 6).isoformat(), today.isoformat()))
+        spec.labels.append("近半年")
+    if "上上个月" in cleaned or "上上月" in cleaned:
+        last_month_end = today.replace(day=1) - timedelta(days=1)
+        anchor = last_month_end.replace(day=1) - timedelta(days=1)
+        windows.append(month_window(anchor.year, anchor.month))
+        spec.labels.append("上上个月")
+    elif "上个月" in cleaned or "上月" in cleaned:
         anchor = today.replace(day=1) - timedelta(days=1)
         windows.append(month_window(anchor.year, anchor.month))
         spec.labels.append("上个月")
@@ -410,6 +567,10 @@ def _relative_windows(cleaned: str, today: date, spec: TimeSpec, has_windows: bo
             last_year = today.year - 1
             windows.append((date(last_year, 1, 1).isoformat(), date(last_year, 12, 31).isoformat()))
             spec.labels.append("去年")
+        elif "前年" in cleaned:
+            earlier = today.year - 2
+            windows.append((date(earlier, 1, 1).isoformat(), date(earlier, 12, 31).isoformat()))
+            spec.labels.append("前年")
     return windows
 
 
@@ -497,6 +658,24 @@ def _month_and_day_windows(
             end = _clamp_day(month_year, month, number * 7)
             windows.append((start.isoformat(), end.isoformat()))
             spec.labels.append("%d月第%d周" % (month, number))
+            continue
+        if "上旬" in segment:
+            start = _clamp_day(month_year, month, 1)
+            end = _clamp_day(month_year, month, 10)
+            windows.append((start.isoformat(), end.isoformat()))
+            spec.labels.append("%d月上旬" % month)
+            continue
+        if "中旬" in segment:
+            start = _clamp_day(month_year, month, 11)
+            end = _clamp_day(month_year, month, 20)
+            windows.append((start.isoformat(), end.isoformat()))
+            spec.labels.append("%d月中旬" % month)
+            continue
+        if "下旬" in segment:
+            start = _clamp_day(month_year, month, 21)
+            end = _clamp_day(month_year, month, 31)
+            windows.append((start.isoformat(), end.isoformat()))
+            spec.labels.append("%d月下旬" % month)
             continue
         if "月初" in segment:
             point = _clamp_day(month_year, month, 1)
