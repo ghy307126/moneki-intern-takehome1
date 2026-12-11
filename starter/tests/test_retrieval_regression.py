@@ -324,6 +324,8 @@ def test_year_edges_and_quarters_are_not_whole_years():
 
     assert parse_time("2025年前半年的退款政策", today).as_of == date(2025, 6, 30)
     assert parse_time("2025年后半年的退款政策", today).as_of == date(2025, 12, 31)
+    assert parse_time("2025年前3个月的退款政策", today).windows == [("2025-01-01", "2025-03-31")]
+    assert parse_time("2025年前三个月的退款政策", today).windows == [("2025-01-01", "2025-03-31")]
 
 
 def test_day_only_uses_current_month():
@@ -428,6 +430,29 @@ def test_doc_id_collision_is_reported_and_keeps_real_reference(tmp_path):
     assert by_id["KB-074"].declared_id == "KB-047"
     assert by_id["KB-075"].superseded_by == "KB-047"
     assert any("存在歧义" in warning for warning in warnings)
+
+
+def test_cross_year_month_range_with_relative_end_year():
+    spec = parse_time("2025年5月到今年6月的退款政策", date(2026, 9, 1))
+
+    assert spec.windows == [("2025-05-01", "2026-06-30")]
+    assert spec.as_of == date(2026, 6, 30)
+
+
+def test_multi_year_before_and_after_use_the_years_correctly():
+    today = date(2026, 9, 1)
+
+    before = parse_time("2024年和2025年以前的退款政策", today)
+    assert before.windows == [("2024-01-01", "2024-12-31")]
+
+    after = parse_time("2024年和2025年以后的退款政策", today)
+    assert after.windows == [("2025-01-01", "2026-09-01")]
+
+
+def test_cross_month_day_range_wraps_to_next_month():
+    spec = parse_time("2026年6月28日至2日的退款政策", date(2026, 9, 1))
+
+    assert spec.windows == [("2026-06-28", "2026-07-02")]
 
 
 def test_cross_year_ranges_use_the_end_year():

@@ -27,7 +27,7 @@ _DATE_RANGE = re.compile(
     % (_NUM, _NUM, _RANGE, _NUM, _NUM)
 )
 _MONTH_RANGE = re.compile(
-    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?\s*%s\s*(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?" % (_NUM, _RANGE, _NUM)
+    r"(?:(20\d{2})\s*年)?\s*(%s)\s*月(?:份)?\s*%s\s*(?:(20\d{2})\s*年|(今年|去年|前年))?\s*(%s)\s*月(?:份)?" % (_NUM, _RANGE, _NUM)
 )
 _DAY_RANGE = re.compile(r"(%s)\s*[日号]\s*%s\s*(%s)\s*[日号]" % (_NUM, _RANGE, _NUM))
 _QUARTER = re.compile(r"(?:(20\d{2})\s*年)?\s*(?:第?([1-4一二三四])\s*季度|[Qq]([1-4]))")
@@ -40,6 +40,9 @@ _MONTH_BEFORE = re.compile(
 )
 _YEAR_AFTER = re.compile(r"(20\d{2})\s*年\s*(?:以后|之后|起|开始|以来)")
 _YEAR_BEFORE = re.compile(r"(20\d{2})\s*年\s*(?:以前|之前|前(?!半年))")
+_YEAR_FIRST_MONTHS = re.compile(
+    r"(20\d{2})\s*年\s*前\s*(\d{1,2}|[一二三四五六七八九十]+)\s*个?月"
+)
 
 RELATIVE_WHOLE = ("最近", "近期", "这段时间", "整体", "总体", "目前为止", "至今", "累计", "全部时间")
 #: 指向未来的说法：数据区间之外，只能如实说没有数据。
@@ -134,8 +137,12 @@ def parse_time(text: str, today: date) -> TimeSpec:
             _MONTH_BEFORE,
             _YEAR_AFTER,
             _YEAR_BEFORE,
+            _YEAR_FIRST_MONTHS,
         )
     )
+    first_months_match = _YEAR_FIRST_MONTHS.search(cleaned)
+    year_before_match = _YEAR_BEFORE.search(cleaned)
+    year_after_match = _YEAR_AFTER.search(cleaned)
     if len(years) > 1 and not has_month_expression:
         for item in years:
             windows.append((date(item, 1, 1).isoformat(), date(item, 12, 31).isoformat()))
@@ -171,8 +178,16 @@ def parse_time(text: str, today: date) -> TimeSpec:
                 windows.append((point.isoformat(), point.isoformat()))
             spec.labels.append(edge_match.group(0))
 
+    # “2025年前3个月”是 1 月到 3 月，不是“2024 年以前”。
+    if first_months_match:
+        first_year = int(first_months_match.group(1))
+        count = cn_number(first_months_match.group(2))
+        if count and 1 <= count <= 12:
+            windows.append((date(first_year, 1, 1).isoformat(), month_window(first_year, count)[1]))
+            spec.labels.append(first_months_match.group(0))
+
     # “2025年和2026年5月”里，2025 后面没有月份，单独展开成整年。
-    if len(years) > 1 and has_month_expression:
+    if len(years) > 1 and has_month_expression and not (year_before_match or year_after_match):
         for match in _YEAR.finditer(cleaned):
             tail = cleaned[match.end():]
             if re.match(r"\s*(?:的)?\s*(?:%s)\s*月" % _NUM, tail) or re.match(r"\s*[-/]\s*\d{1,2}", tail):
@@ -185,7 +200,7 @@ def parse_time(text: str, today: date) -> TimeSpec:
 
     # 先吃“6月18日至20日”这类范围，再处理孤立日期；
     # 否则 6月18日 会先被当成单日抠掉，后面的“至20日”就丢了。
-    rest, ranged = _ranges(rest, base_year, spec)
+    rest, ranged = _ranges(rest, base_year, today, spec)
     windows.extend(ranged)
     for match in _FULL_DATE.finditer(rest):
         y, m, d = (int(part) for part in match.groups())
@@ -224,7 +239,7 @@ def parse_time(text: str, today: date) -> TimeSpec:
 
     # “2025年5月以前”是本年 1 月 1 日到 4 月 30 日。
     before_match = _MONTH_BEFORE.search(cleaned)
-    if before_match:
+    if before_match and not first_months_match:
         before_year = int(before_match.group(1)) if before_match.group(1) else (year or today.year)
         before_month = cn_number(before_match.group(2))
         if before_month and 1 <= before_month <= 12:
@@ -250,7 +265,7 @@ def parse_time(text: str, today: date) -> TimeSpec:
 
     # “2025年以前”按 2024 年整年判定，as_of 落在 2024-12-31。
     year_before_match = _YEAR_BEFORE.search(cleaned)
-    if year_before_match:
+    if year_before_match and not first_months_match:
         before_year = int(year_before_match.group(1))
         start = date(before_year - 1, 1, 1)
         end = min(date(before_year - 1, 12, 31), today)
@@ -284,7 +299,7 @@ def _has_relative_now(text: str) -> bool:
     return any(word in text for word in ("现在", "目前", "当前", "今天", "最近", "今年"))
 
 
-def _ranges(cleaned: str, year: int, spec: TimeSpec) -> tuple[str, list[tuple[str, str]]]:
+def _ranges(cleaned: str, year: int, today: date, spec: TimeSpec) -> tuple[str, list[tuple[str, str]]]:
     """先吃掉成段的说法，返回（剩余文本，区间）。"""
     windows: list[tuple[str, str]] = []
 
@@ -309,6 +324,10 @@ def _ranges(cleaned: str, year: int, spec: TimeSpec) -> tuple[str, list[tuple[st
             return None
         if not (1 <= month <= 12 and 1 <= end_month <= 12):
             return None
+        if match.group(5) is None and end_day < day:
+            end_month += 1
+            if end_month > 12:
+                end_month, end_y = 1, end_y + 1
         if match.group(4) is None and end_month < month:
             end_y = y + 1
         start = _clamp_day(y, month, day)
@@ -318,11 +337,15 @@ def _ranges(cleaned: str, year: int, spec: TimeSpec) -> tuple[str, list[tuple[st
     def month_range(match):
         y = int(match.group(1)) if match.group(1) else year
         first = cn_number(match.group(2))
-        end_y = int(match.group(3)) if match.group(3) else y
-        last = cn_number(match.group(4))
+        end_token = match.group(3) or match.group(4)
+        if match.group(4):
+            end_y = today.year - {"今年": 0, "去年": 1, "前年": 2}[match.group(4)]
+        else:
+            end_y = int(end_token) if end_token else y
+        last = cn_number(match.group(5))
         if not (first and last and 1 <= first <= 12 and 1 <= last <= 12):
             return None
-        if match.group(3) is None and last < first:
+        if match.group(3) is None and match.group(4) is None and last < first:
             end_y = y + 1
         return (month_window(y, first)[0], month_window(end_y, last)[1])
 
@@ -338,7 +361,13 @@ def _ranges(cleaned: str, year: int, spec: TimeSpec) -> tuple[str, list[tuple[st
         first, last = cn_number(match.group(1)), cn_number(match.group(2))
         if not (first and last):
             return None
-        start, end = _clamp_day(year, month, first), _clamp_day(year, month, last)
+        start = _clamp_day(year, month, first)
+        end_month, end_year = month, year
+        if last < first:
+            end_month += 1
+            if end_month > 12:
+                end_month, end_year = 1, year + 1
+        end = _clamp_day(end_year, end_month, last)
         return (min(start, end).isoformat(), max(start, end).isoformat())
 
     take(_DATE_RANGE, date_range)
