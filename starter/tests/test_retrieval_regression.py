@@ -382,7 +382,7 @@ def test_backward_month_and_forward_year_direction():
     assert year_before.as_of == date(2024, 12, 31)
 
 
-def test_month_switch_coverage_prefers_the_longer_active_version(tmp_path):
+def test_month_switch_prefers_version_effective_on_window_end(tmp_path):
     kb = tmp_path / "kb"
     kb.mkdir()
     (kb / "KB-700_退款政策v1.md").write_text(
@@ -399,11 +399,12 @@ def test_month_switch_coverage_prefers_the_longer_active_version(tmp_path):
     )
     retriever = Retriever(build_index(kb), date(2026, 9, 1))
     spec = parse_time("2026年6月的退款政策", date(2026, 9, 1))
-    coverage = retriever._coverage_factors(spec.windows)
+    factors = retriever._window_end_factors(spec.windows)
 
-    assert coverage["KB-700"] > coverage["KB-701"]
+    # 6 月 20 日换版：旧版覆盖天数更多，但 6 月 30 日生效的是新版。
+    assert factors == {"KB-701": 1.3}
     result = retriever.search("2026年6月的退款政策", top_k=5)
-    assert result.hits[0].doc_id == "KB-700"
+    assert result.hits[0].doc_id == "KB-701"
     assert {"KB-700", "KB-701"} <= {hit.doc_id for hit in result.ranked}
 
 
