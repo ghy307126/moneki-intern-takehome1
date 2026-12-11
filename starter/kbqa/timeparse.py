@@ -188,7 +188,8 @@ def _normalise_dates(text: str) -> str:
 def parse_time(text: str, today: date) -> TimeSpec:
     """把问句里的时间说法解析成闭区间。找不到时间就返回空的 TimeSpec。"""
     spec = TimeSpec()
-    cleaned = _normalise_dates(text.replace(" ", ""))
+    # 查询里的空格可能是半角、全角或制表符；先统一去掉，避免“前 年 5 月”被拆开。
+    cleaned = _normalise_dates(re.sub(r"\s+", "", text))
     year_match = _YEAR.search(cleaned)
     year = int(year_match.group(1)) if year_match else None
     if "去年" in cleaned:

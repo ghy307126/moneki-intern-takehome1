@@ -659,6 +659,24 @@ def test_relative_pre_year_quarter_and_narrowing():
     assert parse_time("本季度末的退款政策", today).windows == [("2026-09-30", "2026-09-30")]
 
 
+def test_relative_year_with_spaces_and_fullwidth():
+    today = date(2026, 9, 1)
+
+    for query in (
+        "前年5月的退款政策",
+        "前年 5 月的退款政策",
+        "前 年 5 月 的退款政策",
+        "前年\u30005\u3000月的退款政策",
+        "前年\t5月的退款政策",
+    ):
+        assert parse_time(query, today).windows == [("2024-05-01", "2024-05-31")], query
+    assert parse_time("前年 5 月的退款政策", today).as_of == date(2024, 5, 31)
+    assert parse_time("前年 5 月到 6 月的退款政策", today).windows == [("2024-05-01", "2024-06-30")]
+    assert parse_time("前年 5 月上旬的退款政策", today).windows == [("2024-05-01", "2024-05-10")]
+    assert parse_time("前年 5 月 1 日的退款政策", today).windows == [("2024-05-01", "2024-05-01")]
+    assert parse_time("前年 5 月以前的退款政策", today).windows == [("2024-01-01", "2024-04-30")]
+
+
 def test_relative_year_scoped_ranges_and_multi_year():
     today = date(2026, 9, 1)
 
